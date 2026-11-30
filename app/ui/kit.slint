@@ -1,0 +1,692 @@
+// kit.slint: Grove's parts, shared by every screen: the theme (System, Light or Dark,
+// Grove's indigo), buttons, chips, a value box with Copy, text fields, the dialog. Nothing is styled twice.
+import { Palette, ScrollView } from "std-widgets.slint";
+import { Icons } from "icons.slint";
+export { Icons }
+
+export global Theme {
+    in-out property <string> choice: "system";
+    out property <bool> dark: choice == "dark" ? true : choice == "light" ? false : Palette.color-scheme != ColorScheme.light;
+    out property <color> bg: dark ? #1B1C1F : #F7F7F5;
+    out property <color> side: dark ? #18191B : #F1F1EE;
+    out property <color> surface: dark ? #242528 : #FFFFFF;
+    out property <color> surface-2: dark ? #2A2B2F : #F0F0ED;
+    out property <color> raised: dark ? #323338 : #E7E7E3;
+    out property <color> hover: dark ? #ffffff0c : #1b1c200a;
+    out property <color> line: dark ? #ffffff14 : #1b1c2014;
+    out property <color> line-strong: dark ? #ffffff22 : #1b1c2024;
+    out property <color> text: dark ? #E6E6E8 : #1B1C20;
+    out property <color> text-2: dark ? #A7A9AF : #55585F;
+    out property <color> muted: dark ? #868990 : #70737A;
+    // Grove green (brand/README.md): deep on light (5:1 on white), light on dark.
+    out property <color> accent: dark ? #5FD39C : #187A53;
+    out property <color> btn: dark ? #E6E6E8 : #1B1C20;
+    out property <color> btn-hover: dark ? #F6F6F7 : #34363C;
+    out property <color> on-btn: dark ? #1B1C1F : #FFFFFF;
+    out property <color> green: dark ? #62BF8C : #2F8A5B;
+    out property <color> amber: dark ? #D9B36A : #B98A35;
+    out property <color> red: dark ? #E0807D : #C0504D;
+    out property <color> scrim: dark ? #00000080 : #1b1c2052;
+    out property <length> radius: 10px;
+    // Ids, amounts and addresses (fontconfig's generic "monospace" is not looked up by name).
+    out property <string> mono: "DejaVu Sans Mono";
+    /// A tone's colour (the web's badge tones: ok, warn, bad, go; anything else quiet).
+    public pure function tone(t: string) -> color {
+        return t == "ok" ? green : t == "warn" ? amber : t == "bad" ? red : t == "go" ? accent : text-2;
+    }
+}
+
+export component Icon inherits Path {
+    in property <color> tint: Theme.text-2;
+    in property <length> size: 18px;
+    width: size;
+    height: size;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: tint;
+    stroke-width: size > 16px ? 1.8px : 1.6px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    fill: transparent;
+}
+
+/// A small square button with one icon (bordered: the top bar's; plain: inside a box or a row).
+export component IconBtn inherits Rectangle {
+    in property <string> icon;
+    in property <bool> bordered: true;
+    in property <length> size: 36px;
+    in property <color> tint: Theme.text-2;
+    in property <bool> enabled: true;
+    callback clicked;
+    width: size;
+    height: size;
+    opacity: root.enabled ? 1 : 0.4;
+    border-radius: size > 30px ? 9px : 7px;
+    background: ta.has-hover && root.enabled ? Theme.hover : transparent;
+    border-width: bordered ? 1px : 0px;
+    border-color: Theme.line-strong;
+    animate background { duration: 150ms; }
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        size: root.size > 30px ? 18px : 15px;
+        commands: root.icon;
+        tint: ta.has-hover && root.enabled ? Theme.text : root.tint;
+    }
+    ta := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if (root.enabled) { root.clicked(); } } }
+}
+
+/// Three dots that take turns, while something is under way.
+export component Dots inherits HorizontalLayout {
+    in property <color> tint: Theme.text;
+    property <int> step;
+    spacing: 3px;
+    alignment: center;
+    for i in 3 : VerticalLayout {
+        alignment: center;
+        Rectangle { width: 5px; height: 5px; border-radius: 2.5px; background: root.tint; opacity: mod(root.step, 3) == i ? 1 : 0.3; }
+    }
+    Timer { interval: 300ms; running: true; triggered => { root.step += 1; } }
+}
+
+export component Btn inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <string> kind: "primary"; // primary, ghost, quiet, danger
+    in property <bool> enabled: true;
+    /// Under way: the dots show and the button waits.
+    in property <bool> busy;
+    in property <bool> small;
+    callback clicked;
+    horizontal-stretch: 0;
+    height: small ? 32px : 38px;
+    min-width: row.preferred-width + (small ? 24px : 32px);
+    border-radius: small ? 8px : Theme.radius;
+    property <bool> solid: kind == "primary" || kind == "danger";
+    property <color> fill: kind == "danger" ? Theme.red : Theme.btn;
+    background: solid ? (ta.has-hover && enabled ? fill.mix(Theme.bg, 0.86) : fill) : (ta.has-hover && enabled ? Theme.hover : transparent);
+    border-width: kind == "ghost" ? 1px : 0px;
+    border-color: Theme.line-strong;
+    opacity: enabled || busy ? 1 : 0.45;
+    animate background { duration: 150ms; }
+    row := HorizontalLayout {
+        alignment: center;
+        spacing: 7px;
+        if root.icon != "" && !root.busy : VerticalLayout {
+            alignment: center;
+            Icon { size: 15px; commands: root.icon; tint: root.solid ? (root.kind == "danger" ? #FFFFFF : Theme.on-btn) : Theme.text; }
+        }
+        if root.busy : Dots { tint: root.solid ? (root.kind == "danger" ? #FFFFFF : Theme.on-btn) : Theme.text; }
+        Text {
+            text: root.text;
+            color: root.solid ? (root.kind == "danger" ? #FFFFFF : Theme.on-btn) : Theme.text;
+            font-size: root.small ? 13px : 14px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: root.enabled && !root.busy ? pointer : default;
+        clicked => { if (root.enabled && !root.busy) { root.clicked(); } }
+    }
+}
+
+export component LinkText inherits Text {
+    callback clicked;
+    color: ta.has-hover ? Theme.text : Theme.text-2;
+    font-size: 13.5px;
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component Card inherits Rectangle {
+    // anything inside changes (a row under the pointer while scrolling), which made long pages stutter on a real graphics card.
+    background: Theme.surface;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Theme.line;
+}
+
+/// A status or label chip (the web's .badge): a dot and the word in its tone; `plain` without the dot.
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <string> tone;
+    in property <bool> plain;
+    property <color> c: Theme.tone(tone);
+    height: 22px;
+    width: row.preferred-width + 17px;
+    border-radius: 7px;
+    background: tone == "" || tone == "quiet" ? Theme.surface-2 : c.with-alpha(0.14);
+    row := HorizontalLayout {
+        padding-left: 8px;
+        spacing: 6px;
+        if !root.plain : VerticalLayout {
+            alignment: center;
+            dot := Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: root.c;
+            }
+        }
+        Text { text: root.text; color: root.c; font-size: 12px; font-weight: 500; vertical-alignment: center; }
+    }
+}
+
+/// Copies `value` to the clipboard (through a hidden text field) and shows a tick for a moment.
+export component CopyBtn inherits Rectangle {
+    in property <string> value;
+    in property <length> size: 26px;
+    property <bool> done;
+    width: size;
+    height: size;
+    holder := TextInput { x: 0; y: 0; width: 1px; height: 1px; opacity: 0; text: root.value; read-only: true; }
+    IconBtn {
+        size: root.size;
+        bordered: false;
+        icon: root.done ? Icons.check : Icons.copy;
+        tint: root.done ? Theme.green : Theme.muted;
+        clicked => {
+            holder.select-all();
+            holder.copy();
+            holder.clear-selection();
+            root.done = true;
+        }
+    }
+    Timer { interval: 1400ms; running: root.done; triggered => { root.done = false; } }
+}
+
+/// ⓘ: the whole of a text shown cut short, in a small card with Copy.
+export global HoverTip {
+    in-out property <string> text;
+    in-out property <bool> mono;
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <bool> shown;
+}
+
+export component HoverTipView inherits Rectangle {
+    x: HoverTip.x;
+    y: HoverTip.y;
+    width: 360px;
+    height: tip-text.preferred-height + 24px;
+    background: Theme.surface;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.line-strong;
+    drop-shadow-blur: 18px;
+    drop-shadow-color: #00000040;
+    tip-text := Text {
+        x: 12px;
+        y: 12px;
+        width: parent.width - 24px;
+        text: HoverTip.text;
+        wrap: HoverTip.mono ? char-wrap : word-wrap;
+        color: Theme.text;
+        font-size: 13px;
+        font-family: HoverTip.mono ? Theme.mono : "";
+    }
+}
+
+export component InfoBtn inherits Rectangle {
+    in property <string> value;
+    in property <bool> mono: true;
+    width: 26px;
+    height: 26px;
+    // outside it or Escape closes it.
+    border-radius: 7px;
+    background: ta.has-hover ? Theme.hover : transparent;
+    Icon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; size: 15px; commands: Icons.info; tint: ta.has-hover ? Theme.text : Theme.muted; }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { HoverTip.shown = false; pop.show(); }
+        // stay, with Copy, until a click outside or Escape.
+        changed has-hover => {
+            if (self.has-hover) {
+                HoverTip.text = root.value;
+                HoverTip.mono = root.mono;
+                HoverTip.x = max(8px, root.absolute-position.x + root.width - 360px);
+                HoverTip.y = root.absolute-position.y + root.height + 4px;
+                HoverTip.shown = true;
+            } else if (HoverTip.text == root.value) {
+                HoverTip.shown = false;
+            }
+        }
+    }
+    pop := PopupWindow {
+        x: root.width - 360px; // where the hover text shows (HoverTipView)
+        y: root.height + 4px;
+        width: 360px;
+        close-policy: PopupClosePolicy.close-on-click-outside;
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(e) => { if (e.text == Key.Escape) { pop.close(); return accept; } return reject; }
+        }
+        Rectangle {
+            background: Theme.surface;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.line-strong;
+            drop-shadow-blur: 18px;
+            drop-shadow-color: #00000040;
+            HorizontalLayout {
+                padding: 12px;
+                spacing: 8px;
+                TextInput {
+                    horizontal-stretch: 1;
+                    text: root.value;
+                    read-only: true;
+                    wrap: root.mono ? char-wrap : word-wrap;
+                    color: Theme.text;
+                    font-size: 13px;
+                    font-family: root.mono ? Theme.mono : "";
+                }
+                VerticalLayout { alignment: start; CopyBtn { value: root.value; } }
+            }
+        }
+    }
+}
+
+/// A value in a soft box (the web's copy line): one line, cut short with ⓘ when it does not fit, and Copy.
+export component ValueBox inherits Rectangle {
+    in property <string> value;
+    in property <bool> mono: true;
+    in property <bool> copy: true;
+    height: 40px;
+    border-radius: 9px;
+    background: Theme.surface-2;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 6px;
+        spacing: 2px;
+        t := Text {
+            horizontal-stretch: 1;
+            text: root.value;
+            color: Theme.text;
+            font-size: 13.5px;
+            font-family: root.mono ? Theme.mono : "";
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        // The ⓘ keeps its place and shows only when the text is cut short (its showing never moves the layout).
+        // for either, so nothing moves.
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 26px;
+                height: 26px;
+                InfoBtn { value: root.value; mono: root.mono; visible: t.preferred-width > t.width + 1px; }
+                if root.copy && t.preferred-width <= t.width + 1px : CopyBtn { value: root.value; }
+            }
+        }
+    }
+}
+
+/// An id in monospace with Copy beside it (the web's idCopy).
+export component IdCopy inherits HorizontalLayout {
+    in property <string> value;
+    spacing: 6px;
+    alignment: start;
+    Text { text: root.value; color: Theme.text; font-size: 14px; font-family: Theme.mono; vertical-alignment: center; overflow: elide; }
+    VerticalLayout { alignment: center; CopyBtn { value: root.value; } }
+}
+
+/// One line of a key/value list (the web's .kv): the label, then its value (the children).
+export component KV inherits HorizontalLayout {
+    in property <string> key;
+    in property <length> key-width: 150px;
+    spacing: 16px;
+    VerticalLayout {
+        alignment: start;
+        padding-top: 2px;
+        Text { width: root.key-width; text: root.key; color: Theme.muted; font-size: 14px; wrap: word-wrap; }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: start;
+        @children
+    }
+}
+
+/// Plain text in a KV value (selectable, wraps).
+export component Plain inherits TextInput {
+    read-only: true;
+    wrap: word-wrap;
+    color: Theme.text;
+    font-size: 14px;
+    selection-background-color: Theme.accent.with-alpha(0.3);
+}
+
+export struct Step {
+    title: string,
+    small: string,
+    state: string, // ok, go, or "" (grey)
+}
+
+/// The timeline (the web's .timeline): a dot per step on a line, done steps green, the current one pulsing.
+export component Timeline inherits VerticalLayout {
+    in property <[Step]> steps;
+    spacing: 0px;
+    for s[i] in root.steps : Rectangle {
+        min-height: lines.preferred-height + 14px;
+        if i < root.steps.length - 1 : Rectangle { x: 5px; y: 16px; width: 2px; height: parent.height - 12px; background: Theme.line; }
+        Rectangle {
+            x: 0;
+            y: 4px;
+            width: 12px;
+            height: 12px;
+            border-radius: 6px;
+            background: s.state == "ok" ? Theme.green : s.state == "go" ? Theme.accent : Theme.line-strong;
+        }
+        lines := VerticalLayout {
+            x: 30px;
+            width: parent.width - 30px;
+            alignment: start;
+            spacing: 2px;
+            Text { text: s.title; color: Theme.text; font-size: 14px; font-weight: 600; }
+            if s.small != "" : Text { text: s.small; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
+        }
+    }
+}
+
+/// A dialog over the window (the web's S.dialog): a scrim, a card with its title and ×, its body (the children), scrolled when
+/// long. A click on the scrim closes it.
+export component Dialog inherits Rectangle {
+    in property <string> title;
+    in property <length> card-width: 620px;
+    in property <bool> outside-closes: true;
+    callback close();
+    background: Theme.scrim;
+    TouchArea { clicked => { if (root.outside-closes) { root.close(); } } }
+    // Escape closes it, also while typing in one of its fields (their keys come up to here).
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            return reject;
+        }
+    card := Rectangle {
+        width: min(root.card-width, root.width - 48px);
+        height: min(body.preferred-height + 76px, root.height - 48px);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Theme.surface;
+        border-radius: 16px;
+        border-width: 1px;
+        border-color: Theme.line;
+        drop-shadow-blur: 40px;
+        drop-shadow-color: #00000050;
+        TouchArea {}
+        VerticalLayout {
+            HorizontalLayout {
+                padding: 24px;
+                padding-bottom: 8px;
+                Text { text: root.title; color: Theme.text; font-size: 19px; font-weight: 650; horizontal-stretch: 1; vertical-alignment: center; wrap: word-wrap; }
+                IconBtn { icon: Icons.x; bordered: false; clicked => { root.close(); } }
+            }
+            sv := ScrollView {
+                vertical-stretch: 1;
+                body := VerticalLayout {
+                    width: sv.visible-width;
+                    padding: 24px;
+                    padding-top: 8px;
+                    spacing: 14px;
+                    @children
+                }
+            }
+        }
+    }
+    }
+    init => { keys.focus(); }
+}
+
+/// An on/off switch with its label (the Realtime switch).
+export component Switch inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback toggled(bool);
+    height: 36px;
+    width: lbl.preferred-width + 52px;
+    lbl := Text { x: 0; height: parent.height; text: root.text; color: Theme.text-2; font-size: 13.5px; font-weight: 500; vertical-alignment: center; }
+    Rectangle {
+        x: parent.width - 38px;
+        y: (parent.height - 22px) / 2;
+        width: 38px;
+        height: 22px;
+        border-radius: 11px;
+        background: root.on ? Theme.accent : Theme.line-strong;
+        animate background { duration: 180ms; }
+        Rectangle {
+            x: root.on ? parent.width - 19px : 3px;
+            y: 3px;
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            background: #FFFFFF;
+            drop-shadow-blur: 2px;
+            drop-shadow-color: #00000040;
+            animate x { duration: 180ms; easing: ease-out; }
+        }
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { root.toggled(!root.on); } }
+}
+
+/// A row of choices in one pill (Live/Test, System/Light/Dark).
+export struct Choice {
+    key: string,
+    label: string,
+}
+
+export component Segment inherits Rectangle {
+    in property <[Choice]> choices;
+    in property <string> value;
+    in property <length> item-width: 72px;
+    callback picked(string);
+    height: 34px;
+    width: root.choices.length * (root.item-width + 2px) + 4px;
+    border-radius: 9px;
+    background: Theme.surface-2;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        for c in root.choices : Rectangle {
+            border-radius: 7px;
+            background: root.value == c.key ? Theme.surface : transparent;
+            drop-shadow-blur: root.value == c.key ? 4px : 0px;
+            drop-shadow-color: #00000022;
+            animate background { duration: 150ms; }
+            Text {
+                width: parent.width;
+                height: parent.height;
+                text: c.label;
+                color: root.value == c.key ? Theme.text : Theme.text-2;
+                font-size: 13px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea { mouse-cursor: pointer; clicked => { root.picked(c.key); } }
+        }
+    }
+}
+
+/// A text field in the web's .inp look: a soft box, a placeholder, focus ring in the accent. `mono` for ids and amounts.
+export component Field inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <bool> mono;
+    in property <string> icon;
+    in property <bool> invalid;
+    callback edited(string);
+    callback accepted(string);
+    height: 38px;
+    min-width: 80px;
+    border-radius: 9px;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: invalid ? Theme.red : input.has-focus ? Theme.accent : Theme.line-strong;
+    animate border-color { duration: 120ms; }
+    HorizontalLayout {
+        padding-left: root.icon == "" ? 12px : 10px;
+        padding-right: 12px;
+        spacing: 8px;
+        if root.icon != "" : VerticalLayout { alignment: center; Icon { size: 15px; commands: root.icon; tint: Theme.muted; } }
+        box := Rectangle {
+            horizontal-stretch: 1;
+            // Long text scrolls inside the box (following the cursor), with a thin bar under it only while it does not fit.
+            clip: true;
+            if root.text == "" : Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.placeholder;
+                color: Theme.muted;
+                font-size: 14px;
+                font-family: root.mono ? Theme.mono : "";
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            input := TextInput {
+                property <length> computed-x;
+                x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.computed-x));
+                width: max(parent.width - self.text-cursor-width, self.preferred-width);
+                height: parent.height;
+                cursor-position-changed(at) => {
+                    if (at.x + self.computed-x < 4px) {
+                        self.computed-x = - at.x + 4px;
+                    } else if (at.x + self.computed-x > parent.width - 4px - self.text-cursor-width) {
+                        self.computed-x = parent.width - at.x - 4px - self.text-cursor-width;
+                    }
+                }
+                text <=> root.text;
+                color: Theme.text;
+                font-size: 14px;
+                font-family: root.mono ? Theme.mono : "";
+                vertical-alignment: center;
+                single-line: true;
+                selection-background-color: Theme.accent.with-alpha(0.3);
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(self.text); }
+            }
+            // The bar can be dragged (or clicked) to scroll the text.
+            if input.width > box.width + 1px : Rectangle {
+                y: parent.height - 6px;
+                height: 5px;
+                border-radius: 2.5px;
+                background: Theme.line;
+                thumb := Rectangle {
+                    x: (- input.x) / input.width * parent.width;
+                    width: max(24px, box.width / input.width * parent.width);
+                    border-radius: 2.5px;
+                    background: bar-ta.pressed || bar-ta.has-hover ? Theme.text-2 : Theme.muted;
+                }
+                bar-ta := TouchArea {
+                    y: -5px;
+                    height: parent.height + 7px;
+                    mouse-cursor: default;
+                    function scroll-to(at: length) {
+                        input.computed-x = - max(0px, min(input.width - box.width, at / self.width * input.width - box.width / 2));
+                    }
+                    pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.scroll-to(self.mouse-x); } }
+                    moved => { if (self.pressed) { self.scroll-to(self.mouse-x); } }
+                }
+            }
+        }
+    }
+    public function take-focus() { input.focus(); }
+}
+
+/// A label above its control (the web's .field), with an optional hint under it.
+export component LabeledField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> hint;
+    spacing: 6px;
+    Text { text: root.label; color: Theme.text-2; font-size: 13px; font-weight: 500; }
+    @children
+    if root.hint != "" : Text { text: root.hint; color: Theme.muted; font-size: 12.5px; wrap: word-wrap; }
+}
+
+export component Chips inherits HorizontalLayout {
+    in property <[Choice]> choices;
+    in property <string> value;
+    callback picked(string);
+    spacing: 6px;
+    alignment: start;
+    for c in root.choices : Rectangle {
+        height: 30px;
+        width: t.preferred-width + 24px;
+        border-radius: 15px;
+        background: root.value == c.key ? Theme.btn : (cta.has-hover ? Theme.hover : transparent);
+        border-width: root.value == c.key ? 0px : 1px;
+        border-color: Theme.line-strong;
+        animate background { duration: 150ms; }
+        t := Text {
+            width: parent.width;
+            height: parent.height;
+            text: c.label;
+            color: root.value == c.key ? Theme.on-btn : Theme.text-2;
+            font-size: 13px;
+            font-weight: 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        cta := TouchArea { mouse-cursor: pointer; clicked => { root.picked(c.key); } }
+    }
+}
+
+/// A text of several lines in a soft box (a message to sign), selectable, with Copy at its top right.
+export component TextBox inherits Rectangle {
+    in property <string> value;
+    height: body.preferred-height + 24px;
+    border-radius: 9px;
+    background: Theme.surface-2;
+    body := TextInput {
+        x: 14px;
+        y: 12px;
+        width: parent.width - 56px;
+        text: root.value;
+        read-only: true;
+        wrap: char-wrap;
+        color: Theme.text;
+        font-size: 13px;
+        font-family: Theme.mono;
+        selection-background-color: Theme.accent.with-alpha(0.3);
+    }
+    CopyBtn { x: parent.width - 34px; y: 7px; value: root.value; }
+}
+
+
+/// One line of text without a box, with Copy right after it when it fits; when cut short, ⓘ instead (its whole text, with
+/// Copy). `copy: false` leaves both out.
+export component FitText inherits HorizontalLayout {
+    in property <string> value;
+    in property <bool> mono;
+    in property <bool> copy: true;
+    in property <color> color: Theme.text-2;
+    in property <length> font-size: 13px;
+    /// Take only the room the text needs (for something right after it, like the .d and .dec labels).
+    in property <bool> hug;
+    spacing: 4px;
+    alignment: start;
+    max-width: root.hug ? t.preferred-width + (root.copy ? 30px : 0px) : 100000px;
+    t := Text {
+        horizontal-stretch: 1;
+        max-width: self.preferred-width;
+        text: root.value;
+        color: root.color;
+        font-size: root.font-size;
+        font-family: root.mono ? Theme.mono : "";
+        overflow: elide;
+        vertical-alignment: center;
+    }
+    if root.copy : VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 26px;
+            height: 26px;
+            InfoBtn { value: root.value; mono: root.mono; visible: t.preferred-width > t.width + 1px; }
+            if t.preferred-width <= t.width + 1px : CopyBtn { value: root.value; }
+        }
+    }
+    if !root.hug : Rectangle { horizontal-stretch: 1; }
+}

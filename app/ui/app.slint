@@ -1,0 +1,1623 @@
+// app.slint: Grove's window. The node runs in the background (grove-node run); this window shows what it does and changes it
+// through the node's local API: the identity (24 words), your sites, your aliases, how the Internet reaches this computer, and
+// .dec names and HTTPS (sites open as https://<name>.dec/ with no port), and the settings (publishing, times, theme).
+import { ScrollView, ComboBox } from "std-widgets.slint";
+import { Theme, Icons, Icon, IconBtn, Btn, LinkText, Card, Chip, CopyBtn, Dialog, Segment, Choice, Field, LabeledField, ValueBox, FitText, HoverTip, Switch,
+    HoverTipView, Dots, InfoBtn } from "kit.slint";
+export { Theme }
+
+/// A site's tag and its colour.
+export struct TagRow {
+    name: string,
+    color: color,
+    hex: string,
+}
+
+export struct SubRow {
+    sub: string,
+    key: string,
+    /// One of this computer's sites (its name), or the key's start.
+    target: string,
+}
+
+export struct SiteRow {
+    name: string,
+    id: string,
+    kind: string,
+    target: string,
+    off: bool,
+    tags: [TagRow],
+    listed: bool,
+    subs: [SubRow],
+}
+
+export struct AliasRow {
+    alias: string,
+    /// The alias without its ending, and the ending (d, dec).
+    name: string,
+    ending: string,
+    id: string,
+}
+
+/// A site found on the network (Explore).
+export struct ExploreRow {
+    id: string,
+    title: string,
+    desc: string,
+    active: bool,
+    own: bool,
+    has-icon: bool,
+    icon: image,
+    has-og: bool,
+    og: image,
+    tags: [TagRow],
+    title-cut: bool,
+    desc-cut: bool,
+}
+
+/// A subname (CNAME): sub.<site>.d opens the site `key` points to.
+export struct CnameRow {
+    site: string,
+    site-id: string,
+    sub: string,
+    key: string,
+    target: string,
+}
+
+component NavItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 36px;
+    border-radius: 9px;
+    // The open tab is not a button; with the node stopped none is.
+    property <bool> live: root.enabled && !root.on;
+    background: on && enabled ? Theme.surface : live && ta.has-hover ? Theme.hover : transparent;
+    border-width: on && enabled ? 1px : 0px;
+    border-color: Theme.line;
+    opacity: root.enabled ? 1 : 0.4;
+    HorizontalLayout {
+        padding-left: 12px;
+        spacing: 10px;
+        VerticalLayout { alignment: center; Icon { size: 16px; commands: root.icon; tint: root.on ? Theme.text : Theme.text-2; } }
+        Text { text: root.text; color: root.on ? Theme.text : Theme.text-2; font-size: 14px; font-weight: root.on ? 600 : 500; vertical-alignment: center; }
+    }
+    ta := TouchArea { enabled: root.live; mouse-cursor: root.live ? pointer : default; clicked => { root.clicked(); } }
+}
+
+/// A tag: its name on its colour.
+component TagChip inherits Rectangle {
+    in property <string> name;
+    in property <color> tint;
+    height: 22px;
+    // As wide as its name (at most 160px), narrower when the row has no room (the name is then cut short).
+    preferred-width: min(t.preferred-width + 16px, 160px);
+    min-width: min(t.preferred-width + 16px, 44px);
+    max-width: 160px;
+    horizontal-stretch: 0;
+    border-radius: 11px;
+    background: root.tint.with-alpha(0.18);
+    border-width: 1px;
+    border-color: root.tint.with-alpha(0.45);
+    t := Text {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        text: root.name;
+        color: Theme.text;
+        font-size: 12px;
+        font-weight: 550;
+        overflow: elide;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+/// A site's tags: the first 4, then "+N" to show them all (and "Show less").
+component TagList inherits VerticalLayout {
+    in property <[TagRow]> tags;
+    property <bool> open;
+    spacing: 6px;
+    for r in (root.open ? ceil(root.tags.length / 4) : min(1, root.tags.length)) : HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+        for c in min(4, root.tags.length - r * 4) : TagChip { name: root.tags[r * 4 + c].name; tint: root.tags[r * 4 + c].color; }
+        if !root.open && r == 0 && root.tags.length > 4 : Rectangle {
+            height: 22px;
+            width: more.preferred-width + 16px;
+            border-radius: 11px;
+            background: more-ta.has-hover ? Theme.hover : Theme.surface-2;
+            more := Text { width: parent.width; height: parent.height; text: "+" + (root.tags.length - 4); color: Theme.text-2; font-size: 12px; font-weight: 650; horizontal-alignment: center; vertical-alignment: center; }
+            more-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open = true; } }
+        }
+        if root.open && r == ceil(root.tags.length / 4) - 1 : Rectangle {
+            height: 22px;
+            width: less.preferred-width + 16px;
+            border-radius: 11px;
+            background: less-ta.has-hover ? Theme.hover : transparent;
+            less := Text { width: parent.width; height: parent.height; text: "Show less"; color: Theme.accent; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+            less-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open = false; } }
+        }
+    }
+}
+
+/// A one-line title, cut short with ⓘ (its whole text, with Copy) when it does not fit.
+component FitTitle inherits HorizontalLayout {
+    in property <string> value;
+    /// Shown by the ⓘ instead of the text (a title too long to keep).
+    in property <string> info;
+    in property <color> color: Theme.text;
+    spacing: 4px;
+    alignment: start;
+    max-width: t.preferred-width + 30px;
+    t := Text { max-width: self.preferred-width; horizontal-stretch: 1; text: root.value; color: root.color; font-size: 15px; font-weight: 650; overflow: elide; vertical-alignment: center; }
+    // The ⓘ's place is kept either way, so its showing never moves anything.
+    VerticalLayout { alignment: center; Rectangle { width: 26px; height: 26px; InfoBtn { value: root.info != "" ? root.info : root.value; mono: false; visible: root.info != "" || t.preferred-width > t.width + 1px; } } }
+}
+
+/// Up to two lines of text, cut short with ⓘ when longer.
+component FitLines inherits HorizontalLayout {
+    in property <string> value;
+    in property <string> info;
+    spacing: 4px;
+    max-height: 2 * root.line;
+    property <length> line: 19px;
+    t := Text { horizontal-stretch: 1; text: root.value; color: Theme.text-2; font-size: 13.5px; wrap: word-wrap; overflow: elide;
+        min-height: min(self.preferred-height, 2 * root.line); max-height: 2 * root.line; }
+    VerticalLayout { alignment: end; Rectangle { width: 26px; height: 26px; InfoBtn { value: root.info != "" ? root.info : root.value; mono: false; visible: root.info != "" || t.preferred-height > 2 * root.line + 1px; } } }
+}
+
+/// While the network is being searched: a soft band of light sweeping across, over whatever it covers.
+component Shimmer inherits Rectangle {
+    clip: true;
+    property <float> phase: mod(animation-tick() / 1ms, 1400) / 1400;
+    Rectangle {
+        x: root.phase * (root.width + 360px) - 360px;
+        width: 360px;
+        height: root.height;
+        background: @linear-gradient(90deg, Theme.text.with-alpha(0) 0%, Theme.text.with-alpha(0.07) 50%, Theme.text.with-alpha(0) 100%);
+    }
+}
+
+/// A row's shape while results are on their way.
+component SkeletonRow inherits Rectangle {
+    height: 92px;
+    HorizontalLayout {
+        padding: 16px;
+        padding-left: 20px;
+        spacing: 14px;
+        VerticalLayout { alignment: start; Rectangle { width: 40px; height: 40px; border-radius: 10px; background: Theme.surface-2; } }
+        VerticalLayout {
+            spacing: 10px;
+            alignment: start;
+            Rectangle { width: 220px; height: 14px; border-radius: 7px; background: Theme.surface-2; }
+            Rectangle { width: 420px; height: 11px; border-radius: 6px; background: Theme.surface-2; }
+            Rectangle { width: 300px; height: 11px; border-radius: 6px; background: Theme.surface-2; }
+        }
+    }
+    Shimmer { width: parent.width; height: parent.height; }
+}
+
+/// A square button's place, showing dots while its action is under way.
+component BusyBox inherits Rectangle {
+    in property <length> size: 34px;
+    in property <bool> bordered: true;
+    width: root.size;
+    height: root.size;
+    border-radius: 9px;
+    border-width: root.bordered ? 1px : 0px;
+    border-color: Theme.line-strong;
+    HorizontalLayout { alignment: center; VerticalLayout { alignment: center; Dots { tint: Theme.muted; } } }
+}
+
+/// Grove's mark: three trees, each standing on its own (every site on its owner's own computer), whose roots meet underground
+/// in one network with no centre (brand/grove-logo.svg).
+component Mark inherits Image {
+    width: 30px;
+    height: 30px;
+    source: @image-url("../../brand/grove-logo.svg");
+}
+
+component PageHead inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> sub;
+    spacing: 12px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 4px;
+        Text { text: root.title; color: Theme.text; font-size: 24px; font-weight: 650; }
+        if root.sub != "" : Text { text: root.sub; color: Theme.muted; font-size: 14px; wrap: word-wrap; }
+    }
+    @children
+}
+
+component Stat inherits Card {
+    in property <string> label;
+    in property <string> value;
+    in property <string> small;
+    in property <string> tone;
+    horizontal-stretch: 1;
+    VerticalLayout {
+        padding: 18px;
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 7px;
+            if root.tone != "" : VerticalLayout { alignment: center; Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: Theme.tone(root.tone); } }
+            Text { text: root.label; color: Theme.muted; font-size: 13px; }
+        }
+        Text { text: root.value; color: Theme.text; font-size: 24px; font-weight: 650; overflow: elide; }
+        Text { text: root.small; color: Theme.muted; font-size: 13px; overflow: elide; }
+    }
+}
+
+/// One numbered word of the phrase.
+component Word inherits Rectangle {
+    in property <int> n;
+    in property <string> word;
+    height: 36px;
+    preferred-width: 120px;
+    min-width: 60px;
+    border-radius: 8px;
+    background: Theme.surface-2;
+    HorizontalLayout {
+        padding-left: 10px;
+        spacing: 8px;
+        Text { width: 20px; text: root.n; color: Theme.muted; font-size: 12.5px; vertical-alignment: center; horizontal-alignment: right; }
+        Text { text: root.word; color: Theme.text; font-size: 14px; font-family: Theme.mono; vertical-alignment: center; }
+    }
+}
+
+component Words inherits VerticalLayout {
+    in property <[string]> words;
+    spacing: 8px;
+    for row in 6 : HorizontalLayout {
+        spacing: 8px;
+        for col in 4 : Word { horizontal-stretch: 1; n: row * 4 + col + 1; word: root.words[row * 4 + col]; }
+    }
+}
+
+/// Copies the 24 words, in order, separated by spaces (as Restore takes them), and says Copied for a moment.
+component CopyWords inherits Rectangle {
+    in property <[string]> words;
+    property <bool> done;
+    property <string> all: words[0] + " " + words[1] + " " + words[2] + " " + words[3] + " " + words[4] + " " + words[5] + " " + words[6] + " " + words[7] + " " + words[8] + " " + words[9] + " " + words[10] + " " + words[11] + " " + words[12] + " " + words[13] + " " + words[14] + " " + words[15] + " " + words[16] + " " + words[17] + " " + words[18] + " " + words[19] + " " + words[20] + " " + words[21] + " " + words[22] + " " + words[23];
+    width: btn.min-width;
+    height: 38px;
+    holder := TextInput { x: 0; y: 0; width: 1px; height: 1px; opacity: 0; text: root.all; read-only: true; }
+    btn := Btn {
+        text: root.done ? "Copied" : "Copy the words";
+        icon: root.done ? Icons.check : Icons.copy;
+        kind: "ghost";
+        clicked => { holder.select-all(); holder.copy(); holder.clear-selection(); root.done = true; }
+    }
+    Timer { interval: 1600ms; running: root.done; triggered => { root.done = false; } }
+}
+
+/// An ending (.d or .dec) as a small label.
+component Ending inherits Rectangle {
+    in property <string> ending; // d, dec
+    height: 22px;
+    width: t.preferred-width + 16px;
+    border-radius: 6px;
+    background: Theme.accent.with-alpha(0.12);
+    t := Text {
+        width: parent.width;
+        height: parent.height;
+        text: "." + root.ending;
+        color: Theme.accent;
+        font-size: 12px;
+        font-weight: 650;
+        font-family: Theme.mono;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+/// A list's search box and its pages (10 rows each).
+component ListBar inherits HorizontalLayout {
+    in-out property <string> query;
+    in property <string> placeholder;
+    in property <int> page;
+    in property <int> pages;
+    in property <string> count;
+    callback edited();
+    callback go(int);
+    spacing: 10px;
+    Field { horizontal-stretch: 1; preferred-width: 420px; max-width: 420px; icon: Icons.search; text <=> root.query; placeholder: root.placeholder; edited => { root.edited(); } }
+    Text { text: root.count; color: Theme.muted; font-size: 13px; vertical-alignment: center; }
+    Rectangle { horizontal-stretch: 1; }
+    @children
+    if root.pages > 1 : HorizontalLayout {
+        horizontal-stretch: 0;
+        spacing: 4px;
+        IconBtn { icon: Icons.chev-left; size: 34px; tint: root.page > 0 ? Theme.text : Theme.line-strong; clicked => { if (root.page > 0) { root.go(root.page - 1); } } }
+        Text { text: (root.page + 1) + " / " + root.pages; color: Theme.text-2; font-size: 13px; vertical-alignment: center; width: 52px; horizontal-alignment: center; }
+        IconBtn { icon: Icons.chev; size: 34px; tint: root.page < root.pages - 1 ? Theme.text : Theme.line-strong; clicked => { if (root.page < root.pages - 1) { root.go(root.page + 1); } } }
+    }
+}
+
+/// A site's icon in Explore: its own (favicon), else the same simple mark for every site.
+component SiteIcon inherits Rectangle {
+    in property <bool> has-icon;
+    in property <image> icon;
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    background: Theme.surface-2;
+    clip: true;
+    if root.has-icon : Image { x: 6px; y: 6px; width: 28px; height: 28px; source: root.icon; image-fit: contain; }
+    if !root.has-icon : Icon { x: 10px; y: 10px; size: 20px; commands: Icons.globe; tint: Theme.muted; }
+}
+
+/// ACTIVE (green) or INACTIVE (red, turned off by its owner).
+component State inherits Rectangle {
+    in property <bool> active;
+    height: 20px;
+    width: t.preferred-width + 14px;
+    border-radius: 5px;
+    background: (root.active ? Theme.green : Theme.red).with-alpha(0.14);
+    t := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.active ? "ACTIVE" : "INACTIVE";
+        color: root.active ? Theme.green : Theme.red;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.4px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+/// The icon in the desktop's tray (the notification area): open the window, start or stop the node, quit.
+export component GroveTray inherits SystemTrayIcon {
+    in property <bool> running;
+    callback open-window();
+    callback toggle-node();
+    callback quit-window();
+    callback stop-and-quit();
+    icon: @image-url("../../brand/grove-logo.svg");
+    title: "Grove";
+    tooltip: root.running ? "Grove: your sites are online" : "Grove: the node is stopped";
+    clicked => { root.open-window(); }
+    Menu {
+        MenuItem { title: "Open Grove"; activated => { root.open-window(); } }
+        MenuItem { title: root.running ? "Stop the node" : "Start the node"; activated => { root.toggle-node(); } }
+        MenuSeparator {}
+        MenuItem { title: "Quit (sites stay online)"; activated => { root.quit-window(); } }
+        MenuItem { title: "Stop the node and quit"; activated => { root.stop-and-quit(); } }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Grove";
+    icon: @image-url("../../brand/grove-logo.svg");
+    preferred-width: 1120px;
+    preferred-height: 740px;
+    min-width: 900px;
+    min-height: 600px;
+    background: Theme.bg;
+    default-font-size: 14px;
+
+    in-out property <string> page: "overview";
+    in property <bool> loaded;
+    in property <bool> running;
+    in property <bool> identity;
+    in property <string> version;
+    in property <string> started;
+    in property <string> published;
+    in property <string> next-publish;
+    in property <int> punches;
+    in property <[string]> notes;
+    in property <[string]> addrs;
+    in property <bool> dec-names;
+    in property <bool> dec-works;
+    in property <bool> port80;
+    in property <string> port80-why;
+    in property <bool> port80-taken;
+    in property <bool> https-works;
+    in property <string> https-why;
+    in property <bool> https-needs-tools;
+    in property <int> gateway-port: 7777;
+    /// The current page of each list (10 rows), and how many sites there are in all.
+    in property <[SiteRow]> sites;
+    in property <int> sites-total;
+    in property <int> sites-pages: 1;
+    in-out property <int> sites-page;
+    in-out property <string> sites-query;
+    in property <[AliasRow]> aliases;
+    in property <int> aliases-total;
+    in property <int> aliases-pages: 1;
+    in-out property <int> aliases-page;
+    in-out property <string> aliases-query;
+    in property <[ExploreRow]> explore;
+    in property <int> explore-total;
+    in property <int> explore-pages: 1;
+    in-out property <int> explore-page;
+    in-out property <string> explore-query;
+    in-out property <bool> explore-live: true;
+    in property <bool> explore-searching;
+    in-out property <bool> vpn;
+    in property <bool> explore-loaded;
+    in property <string> explore-checked;
+    in-out property <int> publish-minutes: 10;
+    in property <int> node-port: 7700;
+    in-out property <string> time-format: "relative"; // relative, 12h, 24h
+    in-out property <string> setup-server; // the web server already on port 80, for the setup dialog
+    /// What is under way ("" when nothing): start, stop, identity, restore, add-site, remove-site, add-alias, remove-alias,
+    /// setup-dec, https, publish, settings, phrase.
+    in-out property <string> working;
+    in-out property <string> banner;
+    in-out property <string> onboarding: "choose"; // choose, created, restore
+    in-out property <[string]> words;
+    in-out property <string> restore-text;
+    in-out property <string> dialog; // "", site, alias, phrase, remove-site, remove-alias, setup, https
+    in-out property <string> dialog-error;
+    in-out property <string> site-name;
+    in-out property <string> site-kind: "folder";
+    in-out property <string> site-target;
+    in-out property <string> site-edit; // the site being edited ("" when adding)
+    in-out property <[TagRow]> site-tags;
+    in-out property <bool> site-listed: true;
+    in-out property <string> tag-name;
+    in-out property <string> tag-color: "#22A06B";
+    in-out property <string> alias-edit; // the alias being edited ("" when adding)
+    in-out property <string> alias-name;
+    in-out property <string> alias-key;
+    in-out property <string> target-name;
+    in property <[CnameRow]> cnames;
+    in property <int> cnames-total;
+    in property <int> cnames-pages: 1;
+    in-out property <int> cnames-page;
+    in-out property <string> cnames-query;
+    in-out property <string> sub-site; // the site a new CNAME goes under
+    in property <[string]> site-names;
+    pure callback sub-site-id() -> string;
+    in-out property <image> viewer;
+    in-out property <string> viewer-title;
+    in property <string> peers-short;
+    in property <string> peers-full;
+    in-out property <bool> all-addrs;
+    in-out property <string> sub-name;
+    /// Editing: the CNAME being edited ("sub.site"), else empty (adding).
+    in-out property <string> sub-was;
+    callback edit-cname(string, string, string, string);
+    in-out property <string> sub-target;
+
+    callback start-node();
+    callback stop-node();
+    callback create-identity();
+    callback restore-identity(string);
+    callback add-site();
+    callback remove-site(string);
+    callback power-site(string, bool);
+    callback filter(string);
+    callback set-explore-live(bool);
+    callback reload-explore();
+    callback add-tag();
+    callback save-backup();
+    callback restore-backup();
+    in-out property <string> notice;
+    callback remove-tag(int);
+    callback set-vpn(bool);
+    callback add-node();
+    callback set-relay(string, bool);
+    in-out property <bool> relay-visits;
+    in-out property <bool> relay-for-others: true;
+    in property <int> relays-known;
+    in-out property <bool> tor-visits;
+    in property <bool> tor-running;
+    callback remove-node(string);
+    in property <[string]> my-nodes;
+    in property <string> dht-addr;
+    in-out property <string> node-text;
+    callback add-alias();
+    callback remove-alias(string);
+    callback add-subname(string);
+    callback remove-subname(string, string);
+    callback open-site(string);
+    callback show-phrase();
+    callback sign-out();
+    in-out property <bool> sign-sure;
+    callback setup-dec();
+    callback setup-forward(string);
+    callback setup-https();
+    callback publish-now();
+    callback check-again();
+    callback set-publish(int);
+    callback set-time-format(string);
+    callback set-theme(string);
+
+    // A page change takes away the ⓘ under the pointer, so its hover text must go too.
+    changed page => { HoverTip.shown = false; }
+    changed dialog => { HoverTip.shown = false; }
+
+    pure callback upnp-note(string) -> bool;
+    pure callback hex-color(string) -> color;
+
+    public pure function link(name: string) -> string {
+        return dec-works && https-works ? "https://" + name + "/" : dec-works ? "http://" + name + "/" : "http://" + name + ".localhost:" + gateway-port + "/";
+    }
+
+    HorizontalLayout {
+        // The rail.
+        Rectangle {
+            width: 220px;
+            background: Theme.side;
+            Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line; }
+            VerticalLayout {
+                padding: 16px;
+                spacing: 4px;
+                HorizontalLayout {
+                    padding-bottom: 18px;
+                    spacing: 10px;
+                    Mark {}
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: "Grove"; color: Theme.text; font-size: 15px; font-weight: 650; }
+                        Text { text: "Decentralized Internet."; color: Theme.muted; font-size: 11.5px; overflow: elide; }
+                    }
+                }
+                NavItem { icon: Icons.home; text: "Overview"; enabled: root.running && root.identity; on: root.page == "overview"; clicked => { root.notice = ""; root.page = "overview"; } }
+                NavItem { icon: Icons.globe; text: "Sites"; enabled: root.running && root.identity; on: root.page == "sites"; clicked => { root.notice = ""; root.page = "sites"; } }
+                NavItem { icon: Icons.tag; text: "Aliases"; enabled: root.running && root.identity; on: root.page == "aliases"; clicked => { root.notice = ""; root.page = "aliases"; } }
+                NavItem { icon: Icons.link; text: "CNAME"; enabled: root.running && root.identity; on: root.page == "cname"; clicked => { root.notice = ""; root.page = "cname"; } }
+                NavItem { icon: Icons.compass; text: "Explore"; enabled: root.running && root.identity; on: root.page == "explore"; clicked => { root.notice = ""; root.page = "explore"; } }
+                NavItem { icon: Icons.shield; text: "Privacy"; enabled: root.running && root.identity; on: root.page == "privacy"; clicked => { root.notice = ""; root.page = "privacy"; } }
+                NavItem { icon: Icons.key; text: "Identity"; enabled: root.running && root.identity; on: root.page == "identity"; clicked => { root.notice = ""; root.page = "identity"; } }
+                Rectangle { vertical-stretch: 1; }
+                NavItem { icon: Icons.gear; text: "Settings"; enabled: root.running && root.identity; on: root.page == "settings"; clicked => { root.notice = ""; root.page = "settings"; } }
+                Rectangle { height: 8px; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    VerticalLayout {
+                        alignment: center;
+                        Chip {
+                            text: !root.loaded ? "Checking…" : root.working == "start" ? "Starting…" : root.working == "stop" ? "Stopping…"
+                                : root.running ? "Running · " + root.peers-short + (root.peers-short == "1" ? " peer" : " peers") : "Node stopped";
+                            tone: root.working == "start" || root.working == "stop" ? "warn" : root.running ? "ok" : "bad";
+                        }
+                    }
+                    // The whole number, when it is shortened (1K+).
+                    if root.running && root.peers-short != root.peers-full : VerticalLayout { alignment: center; InfoBtn { value: root.peers-full + " Grove nodes found on the network"; mono: false; } }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.loaded : VerticalLayout {
+                        alignment: center;
+                        if root.working == "start" || root.working == "stop" : BusyBox { size: 32px; bordered: false; }
+                        if root.working != "start" && root.working != "stop" : IconBtn {
+                            icon: Icons.power;
+                            size: 32px;
+                            tint: root.running ? Theme.red : Theme.green;
+                            clicked => { if (root.running) { root.stop-node(); } else { root.start-node(); } }
+                        }
+                    }
+                }
+                if root.version != "" : Text { text: "Grove " + root.version; color: Theme.muted; font-size: 11px; }
+            }
+        }
+
+        // The page.
+        Rectangle {
+            horizontal-stretch: 1;
+            VerticalLayout {
+                if root.banner != "" : Rectangle {
+                    background: Theme.red.with-alpha(0.12);
+                    HorizontalLayout {
+                        padding: 12px;
+                        padding-left: 24px;
+                        spacing: 10px;
+                        VerticalLayout { alignment: center; Icon { size: 16px; commands: Icons.alert; tint: Theme.red; } }
+                        Text { horizontal-stretch: 1; text: root.banner; color: Theme.text; font-size: 13.5px; wrap: word-wrap; vertical-alignment: center; }
+                        IconBtn { icon: Icons.x; bordered: false; size: 28px; clicked => { root.banner = ""; } }
+                    }
+                }
+
+                // The node is not running: one card to start it.
+                if root.loaded && !root.running : Rectangle {
+                    vertical-stretch: 1;
+                    Card {
+                        width: min(520px, parent.width - 48px);
+                        height: stopped.preferred-height;
+                        stopped := VerticalLayout {
+                            padding: 28px;
+                            spacing: 12px;
+                            Text { text: root.working == "start" ? "Starting the node…" : "The node is stopped"; color: Theme.text; font-size: 20px; font-weight: 650; }
+                            Text {
+                                text: "While it is stopped, your sites are off and other sites cannot be opened. The node keeps running in the background when you close this window.";
+                                color: Theme.text-2; font-size: 14px; wrap: word-wrap;
+                            }
+                            HorizontalLayout { alignment: start; Btn { text: root.working == "start" ? "Starting" : "Start the node"; icon: Icons.zap; busy: root.working == "start"; clicked => { root.start-node(); } } }
+                        }
+                    }
+                }
+
+                // First run: the identity.
+                if root.running && !root.identity : ScrollView {
+                    vertical-stretch: 1;
+                    HorizontalLayout {
+                        alignment: center;
+                        padding: 32px;
+                        VerticalLayout {
+                            alignment: start;
+                            Card {
+                                width: min(640px, root.width - 220px - 64px);
+                                VerticalLayout {
+                                    padding: 28px;
+                                    spacing: 14px;
+                                    if root.onboarding != "restore" : VerticalLayout {
+                                        spacing: 14px;
+                                        Text { text: "Welcome to Grove"; color: Theme.text; font-size: 22px; font-weight: 650; }
+                                        Text {
+                                            text: "Your identity is 24 words. Every site you make gets its own address from them, and no company, registrar or server stands between you and your visitors. The words are the only way to restore your sites, so they stay with you alone.";
+                                            color: Theme.text-2; font-size: 14px; wrap: word-wrap;
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 10px;
+                                            alignment: start;
+                                            Btn { text: "Create my identity"; busy: root.working == "identity"; clicked => { root.create-identity(); } }
+                                            Btn { text: "I already have 24 words"; kind: "ghost"; enabled: root.working == ""; clicked => { root.onboarding = "restore"; root.dialog-error = ""; } }
+                                        }
+                                    }
+                                    if root.onboarding == "restore" : VerticalLayout {
+                                        spacing: 14px;
+                                        Text { text: "Restore your identity"; color: Theme.text; font-size: 22px; font-weight: 650; }
+                                        Text { text: "Type or paste your 24 words, separated by spaces. Then restore your backup file (Identity) to bring back your sites, aliases and settings."; color: Theme.text-2; font-size: 14px; wrap: word-wrap; }
+                                        Rectangle {
+                                            height: 96px;
+                                            border-radius: 9px;
+                                            background: Theme.surface;
+                                            border-width: 1px;
+                                            border-color: phrase-in.has-focus ? Theme.accent : Theme.line-strong;
+                                            phrase-in := TextInput {
+                                                x: 12px;
+                                                y: 10px;
+                                                width: parent.width - 24px;
+                                                height: parent.height - 20px;
+                                                text <=> root.restore-text;
+                                                wrap: word-wrap;
+                                                color: Theme.text;
+                                                font-size: 14px;
+                                                font-family: Theme.mono;
+                                            }
+                                        }
+                                        if root.dialog-error != "" : Text { text: root.dialog-error; color: Theme.red; font-size: 13.5px; wrap: word-wrap; }
+                                        HorizontalLayout {
+                                            spacing: 10px;
+                                            alignment: start;
+                                            Btn { text: "Restore"; busy: root.working == "restore"; clicked => { root.restore-identity(root.restore-text); } }
+                                            Btn { text: "Back"; kind: "ghost"; clicked => { root.onboarding = "choose"; root.dialog-error = ""; } }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // The pages.
+                if root.running && root.identity : ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        padding: 32px;
+                        spacing: 20px;
+                        alignment: start;
+
+                        if root.page == "overview" : VerticalLayout {
+                            spacing: 20px;
+                            PageHead { title: "Overview"; sub: "Your sites run on this computer and open straight from it, found by their keys."; }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                Stat { label: "Node"; tone: "ok"; value: "Running"; small: root.started; }
+                                Stat { label: "Your sites"; value: root.sites-total; small: root.sites-total == 0 ? "None yet" : root.sites-total == 1 ? "1 site" : root.sites-total + " sites"; }
+                                Stat { label: "Alive signal"; value: root.published; small: root.next-publish; }
+                                Stat { label: "Hole punches"; value: root.punches; small: "Visitors let in"; }
+                            }
+                            Card {
+                                VerticalLayout {
+                                    padding: 22px;
+                                    spacing: 10px;
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        Text { horizontal-stretch: 1; text: "How the Internet reaches you"; color: Theme.text; font-size: 16px; font-weight: 650; vertical-alignment: center; }
+                                        Btn {
+                                            text: root.working == "publish" ? "Sending" : "Send alive";
+                                            icon: Icons.refresh;
+                                            kind: "ghost";
+                                            small: true;
+                                            busy: root.working == "publish";
+                                            enabled: root.sites-total > 0 && (root.working == "" || root.working == "publish");
+                                            clicked => { root.publish-now(); }
+                                        }
+                                    }
+                                    if root.addrs.length == 0 && root.notes.length == 0 : HorizontalLayout {
+                                        spacing: 10px;
+                                        alignment: start;
+                                        Dots { tint: Theme.accent; }
+                                        Text { text: "Finding how the Internet reaches this computer…"; color: Theme.text-2; font-size: 14px; wrap: word-wrap; }
+                                    }
+                                    if root.addrs.length == 0 && root.notes.length > 0 : HorizontalLayout {
+                                        spacing: 10px;
+                                        Text { horizontal-stretch: 1; text: "No address yet: this computer cannot be reached from the Internet right now."; color: Theme.amber; font-size: 14px; wrap: word-wrap; vertical-alignment: center; }
+                                        Btn { text: root.working == "check" ? "Checking" : "Check again"; icon: Icons.refresh; kind: "ghost"; small: true; busy: root.working == "check"; enabled: root.working == ""; clicked => { root.check-again(); } }
+                                    }
+                                    // Usually a few; past 5, the rest on demand.
+                                    for a[i] in root.addrs : ValueBox { visible: root.all-addrs || i < 5; height: root.all-addrs || i < 5 ? 40px : 0px; value: a; }
+                                    if root.addrs.length > 5 : HorizontalLayout {
+                                        alignment: start;
+                                        Btn { text: root.all-addrs ? "Show fewer" : "Show all " + root.addrs.length; kind: "quiet"; small: true; clicked => { root.all-addrs = !root.all-addrs; } }
+                                    }
+                                    Rectangle { height: 4px; }
+                                    for n in root.notes : HorizontalLayout {
+                                        spacing: 8px;
+                                        VerticalLayout { alignment: start; padding-top: 2px; Icon { size: 14px; commands: Icons.info; tint: Theme.muted; } }
+                                        Text { horizontal-stretch: 1; text: n; color: Theme.text-2; font-size: 13.5px; wrap: word-wrap; vertical-alignment: center; }
+                                        // The router did not answer: ask it again.
+                                        if root.upnp-note(n) : VerticalLayout {
+                                            alignment: center;
+                                            if root.working == "check" : BusyBox { size: 28px; bordered: false; }
+                                            if root.working != "check" : IconBtn { icon: Icons.refresh; size: 28px; clicked => { if (root.working == "") { root.check-again(); } } }
+                                        }
+                                    }
+                                }
+                            }
+                            Card {
+                                VerticalLayout {
+                                    padding: 22px;
+                                    spacing: 12px;
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        Text { text: ".d and .dec names"; color: Theme.text; font-size: 16px; font-weight: 650; vertical-alignment: center; }
+                                        Chip {
+                                            text: root.working == "setup-dec" ? "Setting up…" : root.dec-works ? "On" : "Off";
+                                            tone: root.working == "setup-dec" ? "warn" : root.dec-works ? "ok" : "";
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                    if root.working == "setup-dec" : HorizontalLayout {
+                                        spacing: 10px;
+                                        alignment: start;
+                                        Dots { tint: Theme.accent; }
+                                        Text { text: "Setting up .d and .dec names. This takes a few seconds; the node restarts once."; color: Theme.text-2; font-size: 14px; wrap: word-wrap; }
+                                    }
+                                    if root.working != "setup-dec" && root.dec-names && !root.dec-works : HorizontalLayout {
+                                        spacing: 8px;
+                                        VerticalLayout { alignment: start; padding-top: 2px; Icon { size: 15px; commands: Icons.alert; tint: Theme.amber; } }
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: root.port80-taken
+                                                ? (root.dec-names ? "The names are set up, but " : "") + (root.setup-server != "" ? root.setup-server : "another web server") + " answers on port 80. Press Set up names to send .d and .dec addresses through it."
+                                                : "The names are set up, but they cannot open yet. " + root.port80-why;
+                                            color: Theme.amber; font-size: 14px; wrap: word-wrap;
+                                        }
+                                    }
+                                    if root.working != "setup-dec" : Text {
+                                        text: root.dec-works
+                                            ? "Sites open as http://<name>.d/ and http://<name>.dec/ in any browser on this computer. In Chrome and Brave, type the http:// or end with a /, so the address is not taken for a search."
+                                            : "Now sites open as http://<name>.d.localhost:" + root.gateway-port + "/. Set up names once (your password is asked) and they open as http://<name>.d/ and http://<name>.dec/, with no port, in any browser on this computer.";
+                                        color: Theme.text-2; font-size: 14px; wrap: word-wrap;
+                                    }
+                                    if !root.dec-works && root.working != "setup-dec" : HorizontalLayout {
+                                        alignment: start;
+                                        Btn { text: root.dec-names ? "Set up names again" : "Set up names"; icon: Icons.shield; enabled: root.working == ""; clicked => { root.setup-dec(); } }
+                                    }
+                                }
+                            }
+                            if root.dec-works : Card {
+                                VerticalLayout {
+                                    padding: 22px;
+                                    spacing: 12px;
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        Text { text: "HTTPS"; color: Theme.text; font-size: 16px; font-weight: 650; vertical-alignment: center; }
+                                        Chip {
+                                            text: root.working == "https" ? "Setting up…" : root.https-works ? "On" : "Off";
+                                            tone: root.working == "https" ? "warn" : root.https-works ? "ok" : "";
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                    if root.working == "https" : HorizontalLayout {
+                                        spacing: 10px;
+                                        alignment: start;
+                                        Dots { tint: Theme.accent; }
+                                        Text { text: "Setting up HTTPS: your password, then the node restarts once. This takes a few seconds."; color: Theme.text-2; font-size: 14px; wrap: word-wrap; }
+                                    }
+                                    if root.working != "https" : Text {
+                                        text: root.https-works
+                                            ? "Sites open as https://<name>.d/ and https://<name>.dec/ with the padlock. Your browser trusts Grove's own authority, which can only vouch for .d and .dec names. Restart the browser if it still says Not secure."
+                                            : "Sites open as http://<name>.d/, which browsers mark Not secure, though every connection between computers is already encrypted. Set up HTTPS once (your password is asked) for the padlock and the features browsers keep for secure pages.";
+                                        color: Theme.text-2; font-size: 14px; wrap: word-wrap;
+                                    }
+                                    if !root.https-works && root.working != "https" && root.https-why != "" : Text { text: root.https-why; color: Theme.amber; font-size: 13.5px; wrap: word-wrap; }
+                                    if root.working != "https" : HorizontalLayout {
+                                        alignment: start;
+                                        spacing: 10px;
+                                        Btn {
+                                            text: root.https-works ? "Set up again" : "Set up HTTPS";
+                                            icon: Icons.lock;
+                                            kind: root.https-works ? "ghost" : "primary";
+                                            small: root.https-works;
+                                            enabled: root.working == "";
+                                            clicked => { root.dialog-error = ""; root.dialog = "https"; }
+                                        }
+                                        if root.https-works : Text { text: "If your browser still shows Not secure after a restart."; color: Theme.muted; font-size: 13px; vertical-alignment: center; wrap: word-wrap; }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.page == "sites" : VerticalLayout {
+                            spacing: 16px;
+                            PageHead {
+                                title: "Sites";
+                                sub: "Each site has its own address, made from your 24 words; it opens with .d or .dec. A site is a folder of files, or a server on this computer (nginx, PHP, Node…) that answers every visit.";
+                                VerticalLayout { alignment: start; Btn { text: "Add site"; icon: Icons.plus; enabled: root.working == ""; clicked => { root.site-edit = ""; root.site-name = ""; root.site-target = ""; root.site-tags = []; root.tag-name = ""; root.site-listed = true; root.tag-color = "#22A06B"; root.site-kind = "folder"; root.dialog-error = ""; root.dialog = "site"; } } }
+                            }
+                            if root.notice != "" : Text { text: root.notice; color: Theme.green; font-size: 14px; wrap: word-wrap; }
+                            ListBar {
+                                query <=> root.sites-query;
+                                placeholder: "Search by name, key, folder or server";
+                                page: root.sites-page;
+                                pages: root.sites-pages;
+                                count: root.sites-query == "" ? "" : root.sites-total + " found";
+                                edited => { root.sites-page = 0; root.filter("sites"); }
+                                go(p) => { root.sites-page = p; root.filter("sites"); }
+                            }
+                            Card {
+                                VerticalLayout {
+                                    if root.sites.length == 0 : Text { height: 72px; text: root.sites-query != "" ? "No site matches." : "No sites yet. Add a folder or a local server to put it online."; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
+                                    for s[i] in root.sites : Rectangle {
+                                        if i > 0 : Rectangle { y: 0; height: 1px; background: Theme.line; }
+                                        HorizontalLayout {
+                                            padding: 16px;
+                                            padding-left: 20px;
+                                            spacing: 14px;
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: 2px;
+                                                HorizontalLayout {
+                                                    spacing: 8px;
+                                                    Text { text: s.name; color: s.off ? Theme.muted : Theme.text; font-size: 15px; font-weight: 650; vertical-alignment: center; overflow: elide; }
+                                                    if s.kind != "waiting" : VerticalLayout { alignment: center; Chip { text: s.kind == "folder" ? "Folder" : "Server"; tone: ""; plain: true; } }
+                                                    if s.kind == "waiting" : VerticalLayout { alignment: center; Chip { text: "Needs a folder or server"; tone: "warn"; } }
+                                                    if s.off : VerticalLayout { alignment: center; Chip { text: "Off"; tone: "bad"; } }
+                                                    Rectangle { horizontal-stretch: 1; }
+                                                }
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+                                                    FitText { value: s.id; mono: true; font-size: 12.5px; hug: true; }
+                                                    Rectangle { horizontal-stretch: 1; }
+                                                }
+                                                if s.kind != "waiting" : FitText { value: s.target; color: Theme.muted; font-size: 12.5px; }
+                                                if s.kind == "waiting" : Text { text: "Its folder is not on this computer. Choose its folder or server with Edit."; color: Theme.muted; font-size: 12.5px; wrap: word-wrap; }
+                                                if s.tags.length > 0 : TagList { padding-top: 4px; tags: s.tags; }
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                horizontal-stretch: 0;
+                                                HorizontalLayout {
+                                                    spacing: 10px;
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        if root.working == "power:" + s.name : Rectangle { width: 56px; height: 32px; BusyBox { size: 32px; bordered: false; } }
+                                                        if root.working != "power:" + s.name && s.kind != "waiting" : Switch { text: s.off ? "Off" : "On"; on: !s.off; toggled(v) => { if root.working == "" { root.power-site(s.name, v); } } }
+                                                    }
+                                                    Btn { text: "Open"; kind: "ghost"; small: true; icon: Icons.out; enabled: s.kind != "waiting"; clicked => { root.open-site(s.id + ".d"); } }
+                                                    IconBtn { icon: Icons.edit; bordered: false; size: 32px; enabled: root.working == ""; clicked => { root.site-edit = s.name; root.site-name = s.name; root.site-tags = s.tags; root.tag-name = ""; root.site-listed = s.listed; root.site-kind = s.kind == "folder" ? "folder" : "backend"; root.site-target = s.target; root.dialog-error = ""; root.dialog = "site"; } }
+                                                    IconBtn { icon: Icons.trash; bordered: false; size: 32px; enabled: root.working == ""; clicked => { root.target-name = s.name; root.dialog-error = ""; root.dialog = "remove-site"; } }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.page == "aliases" : VerticalLayout {
+                            spacing: 16px;
+                            PageHead {
+                                title: "Aliases";
+                                sub: "Your own nicknames for other people's site keys, like contacts in a phone: they work on this computer only, and nobody else sees them.";
+                                VerticalLayout { alignment: start; Btn { text: "Add alias"; icon: Icons.plus; enabled: root.working == ""; clicked => { root.alias-edit = ""; root.alias-name = ""; root.alias-key = ""; root.dialog-error = ""; root.dialog = "alias"; } } }
+                            }
+                            ListBar {
+                                query <=> root.aliases-query;
+                                placeholder: "Search by alias or key";
+                                page: root.aliases-page;
+                                pages: root.aliases-pages;
+                                count: root.aliases-query == "" ? "" : root.aliases-total + " found";
+                                edited => { root.aliases-page = 0; root.filter("aliases"); }
+                                go(p) => { root.aliases-page = p; root.filter("aliases"); }
+                            }
+                            Card {
+                                VerticalLayout {
+                                    if root.aliases.length == 0 : Text { height: 72px; text: root.aliases-query != "" ? "No alias matches." : "No aliases yet."; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
+                                    for a[i] in root.aliases : Rectangle {
+                                        if i > 0 : Rectangle { y: 0; height: 1px; background: Theme.line; }
+                                        HorizontalLayout {
+                                            padding: 16px;
+                                            padding-left: 20px;
+                                            spacing: 14px;
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: 2px;
+                                                HorizontalLayout {
+                                                    spacing: 8px;
+                                                    Text { text: a.name; color: Theme.text; font-size: 15px; font-weight: 650; overflow: elide; vertical-alignment: center; }
+                                                    VerticalLayout { alignment: center; Ending { ending: a.ending; } }
+                                                    Rectangle { horizontal-stretch: 1; }
+                                                }
+                                                FitText { value: a.id; mono: true; color: Theme.muted; font-size: 12.5px; }
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                horizontal-stretch: 0;
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+                                                    Btn { text: "Open"; kind: "ghost"; small: true; icon: Icons.out; clicked => { root.open-site(a.alias); } }
+                                                    IconBtn { icon: Icons.edit; bordered: false; size: 32px; enabled: root.working == ""; clicked => { root.alias-edit = a.alias; root.alias-name = a.alias; root.alias-key = a.id; root.dialog-error = ""; root.dialog = "alias"; } }
+                                                    IconBtn { icon: Icons.trash; bordered: false; size: 32px; enabled: root.working == ""; clicked => { root.target-name = a.alias; root.dialog-error = ""; root.dialog = "remove-alias"; } }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.page == "cname" : VerticalLayout {
+                            spacing: 16px;
+                            PageHead {
+                                title: "CNAME";
+                                sub: "Names under your sites that open another site: blog.<your site>.d. Each points to one of your sites or to any site's key, and is published signed by your site's key, so only you can change it.";
+                                VerticalLayout { alignment: start; Btn { text: "Add CNAME"; icon: Icons.plus; enabled: root.working == "" && root.sites-total > 0; clicked => { root.sub-site = root.site-names.length > 0 ? root.site-names[0] : ""; root.sub-was = ""; root.sub-name = ""; root.sub-target = ""; root.dialog-error = ""; root.dialog = "cname"; } } }
+                            }
+                            ListBar {
+                                query <=> root.cnames-query;
+                                placeholder: "Search by name, site or key";
+                                page: root.cnames-page;
+                                pages: root.cnames-pages;
+                                count: root.cnames-query == "" ? "" : root.cnames-total + " found";
+                                edited => { root.cnames-page = 0; root.filter("cnames"); }
+                                go(p) => { root.cnames-page = p; root.filter("cnames"); }
+                            }
+                            Card {
+                                VerticalLayout {
+                                    if root.cnames.length == 0 : Text { height: 72px; text: root.cnames-query != "" ? "No CNAME matches." : root.sites-total == 0 ? "Add a site first; CNAMEs go under your sites." : "No CNAMEs yet."; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
+                                    for c[i] in root.cnames : Rectangle {
+                                        if i > 0 : Rectangle { y: 0; height: 1px; background: Theme.line; }
+                                        HorizontalLayout {
+                                            padding: 16px;
+                                            padding-left: 20px;
+                                            spacing: 14px;
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: 2px;
+                                                HorizontalLayout {
+                                                    spacing: 8px;
+                                                    Text { text: c.sub + "." + c.site; color: Theme.text; font-size: 15px; font-weight: 650; overflow: elide; vertical-alignment: center; }
+                                                    VerticalLayout { alignment: center; Text { text: "→  " + c.target; color: Theme.text-2; font-size: 13.5px; overflow: elide; } }
+                                                    Rectangle { horizontal-stretch: 1; }
+                                                }
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+                                                    FitText { value: c.sub + "." + c.site-id; mono: true; color: Theme.muted; font-size: 12.5px; hug: true; }
+                                                    Rectangle { horizontal-stretch: 1; }
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                horizontal-stretch: 0;
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+                                                    Btn { text: "Open"; kind: "ghost"; small: true; icon: Icons.out; clicked => { root.open-site(c.sub + "." + c.site-id + ".d"); } }
+                                                    IconBtn { icon: Icons.edit; bordered: false; size: 32px; clicked => { if root.working == "" { root.edit-cname(c.site, c.sub, c.key, c.target); } } }
+                                                    if root.working == "rm-sub:" + c.sub + "." + c.site : BusyBox { size: 32px; bordered: false; }
+                                                    if root.working != "rm-sub:" + c.sub + "." + c.site : IconBtn { icon: Icons.trash; bordered: false; size: 32px; enabled: root.working == ""; clicked => { root.remove-subname(c.site, c.sub); } }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.page == "explore" : VerticalLayout {
+                            spacing: 16px;
+                            PageHead {
+                                title: "Explore";
+                                sub: "Sites on the network, found through other people's nodes and checked one by one. Each opens straight from its owner's computer.";
+                            }
+                            ListBar {
+                                query <=> root.explore-query;
+                                placeholder: "Search by title, description or key";
+                                page: root.explore-page;
+                                pages: root.explore-pages;
+                                count: !root.explore-loaded ? "" : (root.explore-total == 1 ? "1 site" : root.explore-total + " sites");
+                                edited => { root.explore-page = 0; root.filter("explore"); }
+                                go(p) => { root.explore-page = p; root.filter("explore"); }
+                                if !root.explore-live : VerticalLayout {
+                                    alignment: center;
+                                    if root.working == "explore" : BusyBox {}
+                                    if root.working != "explore" : IconBtn { icon: Icons.refresh; size: 34px; clicked => { root.reload-explore(); } }
+                                }
+                                VerticalLayout { alignment: center; Switch { text: "Realtime"; on: root.explore-live; toggled(v) => { root.explore-live = v; root.set-explore-live(v); } } }
+                            }
+                            Card {
+                                VerticalLayout {
+                                    if !root.explore-loaded && !root.explore-searching : HorizontalLayout {
+                                        padding: 24px;
+                                        spacing: 10px;
+                                        alignment: center;
+                                        Dots { tint: Theme.accent; }
+                                        Text { text: "Looking for sites on the network…"; color: Theme.text-2; }
+                                    }
+                                    if root.explore-loaded && root.explore.length == 0 && !root.explore-searching : Text {
+                                        height: 72px;
+                                        text: root.explore-query != "" ? "No site matches." : "No sites found yet. Explore keeps looking" + (root.explore-live ? "." : " when you press reload.");
+                                        color: Theme.muted; horizontal-alignment: center; vertical-alignment: center;
+                                    }
+                                    // Searching the network with nothing to show yet: three rows' shapes, shimmering.
+                                    if root.explore-searching && root.explore.length == 0 : VerticalLayout {
+                                        SkeletonRow {}
+                                        SkeletonRow {}
+                                        SkeletonRow {}
+                                    }
+                                    for e[i] in root.explore : Rectangle {
+                                        if i > 0 : Rectangle { y: 0; height: 1px; background: Theme.line; }
+                                        HorizontalLayout {
+                                            padding: 16px;
+                                            padding-left: 20px;
+                                            spacing: 14px;
+                                            VerticalLayout { alignment: start; SiteIcon { has-icon: e.has-icon; icon: e.icon; } }
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: 3px;
+                                                HorizontalLayout {
+                                                    spacing: 8px;
+                                                    FitTitle { value: e.title != "" ? e.title : "Untitled site"; color: e.title != "" ? Theme.text : Theme.muted; info: e.title-cut ? "This title is too long. Open the site in your browser to see it in full." : ""; }
+                                                    VerticalLayout { alignment: center; State { active: e.active; } }
+                                                    if e.own : VerticalLayout { alignment: center; Chip { text: "Yours"; tone: ""; plain: true; } }
+                                                    Rectangle { horizontal-stretch: 1; }
+                                                }
+                                                if e.desc != "" : FitLines { value: e.desc; info: e.desc-cut ? "This description is too long. Open the site in your browser to see it in full." : ""; }
+                                                FitText { value: e.id; mono: true; color: Theme.muted; font-size: 12.5px; }
+                                                if e.tags.length > 0 : TagList { padding-top: 3px; tags: e.tags; }
+                                            }
+                                            if e.has-og : VerticalLayout {
+                                                alignment: center;
+                                                Rectangle {
+                                                    width: 128px;
+                                                    height: 67px;
+                                                    border-radius: 8px;
+                                                    clip: true;
+                                                    background: Theme.surface-2;
+                                                    Image { width: parent.width; height: parent.height; source: e.og; image-fit: cover; }
+                                                    TouchArea { mouse-cursor: pointer; clicked => { root.viewer = e.og; root.viewer-title = e.title; root.dialog = "picture"; } }
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                horizontal-stretch: 0;
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+                                                    Btn { text: "Open"; kind: "ghost"; small: true; icon: Icons.out; enabled: e.active; clicked => { root.open-site(e.id + ".d"); } }
+                                                }
+                                            }
+                                        }
+                                        if root.explore-searching : Shimmer { width: parent.width; height: parent.height; }
+                                    }
+                                }
+                            }
+                            if root.explore-loaded && root.explore-checked != "" : Text { text: root.explore-checked; color: Theme.muted; font-size: 12.5px; }
+                        }
+
+                        if root.page == "identity" : VerticalLayout {
+                            spacing: 20px;
+                            PageHead { title: "Identity"; sub: "Your 24 words are your identity: every site's key comes from them."; }
+                            Card {
+                                VerticalLayout {
+                                    padding: 22px;
+                                    spacing: 12px;
+                                    Text { text: "Your 24 words"; color: Theme.text; font-size: 16px; font-weight: 650; }
+                                    Text {
+                                        text: "Anyone who has them can run your sites from another computer. Keep them written down and offline. With them you can restore every site on a new computer; without them, nobody can.";
+                                        color: Theme.text-2; font-size: 14px; wrap: word-wrap;
+                                    }
+                                    HorizontalLayout { alignment: start; Btn { text: "Show my 24 words"; icon: Icons.eye; kind: "ghost"; busy: root.working == "phrase"; clicked => { root.show-phrase(); } } }
+                                }
+                            }
+                            Card {
+                                VerticalLayout {
+                                    padding: 22px;
+                                    spacing: 12px;
+                                    Text { text: "Backup"; color: Theme.text; font-size: 16px; font-weight: 650; }
+                                    Text {
+                                        text: "Your words bring back every site's address, but not what this computer keeps about them: their names, folders or servers, tags, CNAMEs, your aliases and settings. Save a backup file for those (like a wallet file), again after changes. It holds no secret and not your words, so keep the words separately. On a new computer: restore your words, then this file. Run each site on one computer at a time.";
+                                        color: Theme.text-2; font-size: 14px; wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        spacing: 10px;
+                                        Btn { text: root.working == "backup" ? "Saving" : "Save a backup"; icon: Icons.download; kind: "ghost"; busy: root.working == "backup"; enabled: root.working == ""; clicked => { root.save-backup(); } }
+                                        Btn { text: root.working == "restore-backup" ? "Restoring" : "Restore from a backup"; icon: Icons.archive; kind: "ghost"; busy: root.working == "restore-backup"; enabled: root.working == ""; clicked => { root.restore-backup(); } }
+                                    }
+                                }
+                            }
+                            Card {
+                                VerticalLayout {
+                                    padding: 22px;
+                                    spacing: 12px;
+                                    Text { text: "Sign out"; color: Theme.text; font-size: 16px; font-weight: 650; }
+                                    Text {
+                                        text: "This computer forgets your 24 words and your sites, and your sites go offline. Your aliases and settings stay. You can then create a new identity, or bring this one back with your words (and its sites with your backup file).";
+                                        color: Theme.text-2; font-size: 14px; wrap: word-wrap;
+                                    }
+                                    HorizontalLayout { alignment: start; Btn { text: "Sign out"; icon: Icons.out; kind: "ghost"; enabled: root.working == ""; clicked => { root.sign-sure = false; root.dialog-error = ""; root.dialog = "sign-out"; } } }
+                                }
+                            }
+                            if root.notice != "" : Text { text: root.notice; color: Theme.green; font-size: 14px; wrap: word-wrap; }
+                        }
+
+                        if root.page == "privacy" : VerticalLayout {
+                            spacing: 20px;
+                            PageHead { title: "Privacy"; sub: "Who can see that you visit a site, and who can see where your sites run. From fastest to most private: a direct visit, a one-hop relay, Tor."; }
+                            Card {
+                                VerticalLayout {
+                                    padding: 22px;
+                                    spacing: 12px;
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        Text { text: "Private mode (Tor)"; color: Theme.text; font-size: 16px; font-weight: 650; vertical-alignment: center; }
+                                        VerticalLayout { alignment: center; Chip { text: root.tor-running ? "Tor is running" : "Tor is not running"; tone: root.tor-running ? "ok" : ""; } }
+                                        Rectangle { horizontal-stretch: 1; }
+                                        VerticalLayout { alignment: center; Switch { on: root.tor-visits; toggled(v) => { root.tor-visits = v; root.set-relay("tor_visits", v); } } }
+                                    }
+                                    Text {
+                                        text: "Visits leave this computer through Tor's network of three volunteer relays, so sites and anyone between see a Tor address, never yours. Everything stays encrypted from your computer to the site's, and the owner's key is checked as always. It is slower: about half a second more per new connection, like Tor Browser. It needs the Tor service on this computer (in a terminal: sudo apt install tor). While it is on, a site that Tor cannot reach does not open; Grove never falls back to a direct visit. Finding a site still asks the network from this computer (Tor does not carry it). Grove's connection is private, but your browser is still your normal browser: pages may load nothing from the ordinary web, yet a site's own scripts could still make the browser reveal your address (for example through WebRTC). For full anonymity, also use Tor Browser.";
+                                        color: Theme.text-2; font-size: 14px; wrap: word-wrap;
+                                    }
+                                    if root.tor-visits && !root.tor-running : Text { text: "Private mode is on but Tor is not running, so sites will not open until it is (or turn private mode off)."; color: Theme.amber; font-size: 13.5px; wrap: word-wrap; }
+                                }
+                            }
+                            Card {
+                                VerticalLayout {
+                                    padding: 22px;
+                                    spacing: 12px;
+                                    HorizontalLayout {
+                                        Text { horizontal-stretch: 1; text: "VPN mode"; color: Theme.text; font-size: 16px; font-weight: 650; vertical-alignment: center; }
+                                        Switch { on: root.vpn; toggled(v) => { root.vpn = v; root.set-vpn(v); } }
+                                    }
+                                    Text {
+                                        text: "For hosting behind a VPN. The node publishes only the address the network sees (your VPN's), never asks your router, and never publishes this computer's own IPv6 addresses, which most VPNs do not carry. Visitors then reach your sites only if your VPN forwards your port (" + root.node-port + ") to you. Visiting other sites works with any VPN, with or without this.";
+                                        color: Theme.text-2; font-size: 14px; wrap: word-wrap;
+                                    }
+                                }
+                            }
+                            Card {
+                                VerticalLayout {
+                                    padding: 22px;
+                                    spacing: 14px;
+                                    Text { text: "One-hop relay"; color: Theme.text; font-size: 16px; font-weight: 650; }
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 4px;
+                                            Text { text: "Visit through a relay"; color: Theme.text; font-size: 14px; font-weight: 600; }
+                                            Text {
+                                                text: "Sites you open see another Grove node's address, not yours. That node passes the connection on but cannot read or change it: everything stays encrypted from your computer to the site's. It does learn your address and which site you open. It adds a little time to each new connection. If no relay can reach a site, it does not open (it never falls back to a direct visit). " + (root.relays-known == 0 ? "No relay is known yet; Explore finds them within a few minutes." : root.relays-known + (root.relays-known == 1 ? " relay known." : " relays known."));
+                                                color: Theme.text-2; font-size: 13.5px; wrap: word-wrap;
+                                            }
+                                        }
+                                        VerticalLayout { alignment: start; Switch { on: root.relay-visits; toggled(v) => { root.relay-visits = v; root.set-relay("relay_visits", v); } } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 4px;
+                                            Text { text: "Relay for others"; color: Theme.text; font-size: 14px; font-weight: 600; }
+                                            Text {
+                                                text: "Your node passes on other people's private visits, only to Grove sites and never able to read them, at most 128 at once. It uses some of your upload.";
+                                                color: Theme.text-2; font-size: 13.5px; wrap: word-wrap;
+                                            }
+                                        }
+                                        VerticalLayout { alignment: start; Switch { on: root.relay-for-others; toggled(v) => { root.relay-for-others = v; root.set-relay("relay_for_others", v); } } }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.page == "settings" : VerticalLayout {
+                            spacing: 20px;
+                            PageHead { title: "Settings"; sub: "How often your node tells the network it is alive, other nodes to join through, how times show, and the window's look."; }
+                            Card {
+                                VerticalLayout {
+                                    padding: 22px;
+                                    spacing: 12px;
+                                    Text { text: "Alive signal"; color: Theme.text; font-size: 16px; font-weight: 650; }
+                                    Text {
+                                        text: "Your node tells the network that your sites are on and where this computer is, so visitors can find them. Your files never need sending: visitors always get them live from this computer, so a change shows at once. The node checks your address every minute and sends the signal at once when it changes; besides that it sends it on this schedule, because the network forgets after about two hours.";
+                                        color: Theme.text-2; font-size: 14px; wrap: word-wrap;
+                                    }
+                                    Segment {
+                                        width: 5 * 82px + 6px;
+                                        item-width: 82px;
+                                        choices: [{key: "1", label: "1 min"}, {key: "5", label: "5 min"}, {key: "10", label: "10 min"}, {key: "30", label: "30 min"}, {key: "60", label: "1 hour"}];
+                                        value: root.publish-minutes;
+                                        picked(k) => { root.set-publish(k.to-float()); }
+                                    }
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        spacing: 10px;
+                                        Btn { text: root.working == "publish" ? "Sending" : "Send"; icon: Icons.refresh; kind: "ghost"; small: true; busy: root.working == "publish"; enabled: root.sites-total > 0 && (root.working == "" || root.working == "publish"); clicked => { root.publish-now(); } }
+                                        Text { text: "Last: " + root.published + " · " + root.next-publish; color: Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide; }
+                                    }
+                                }
+                            }
+                            Card {
+                                VerticalLayout {
+                                    padding: 22px;
+                                    spacing: 12px;
+                                    Text { text: "Add a node"; color: Theme.text; font-size: 16px; font-weight: 650; }
+                                    Text {
+                                        text: "Your node joins the network through BitTorrent's start-up servers and the nodes it has met before. If those cannot be reached, or you want to join through someone you trust, add a Grove node's address: IP:port, from a friend or a website. The node restarts once to use it (a few seconds).";
+                                        color: Theme.text-2; font-size: 14px; wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Field { horizontal-stretch: 1; max-width: 420px; text <=> root.node-text; mono: true; placeholder: "203.0.113.5:6881"; accepted => { root.add-node(); } }
+                                        Btn { text: root.working == "node" ? "Adding" : "Add"; icon: Icons.plus; kind: "ghost"; busy: root.working == "node"; enabled: root.working == ""; clicked => { root.add-node(); } }
+                                        Rectangle { horizontal-stretch: 0.001; }
+                                    }
+                                    for n in root.my-nodes : HorizontalLayout {
+                                        spacing: 6px;
+                                        ValueBox { horizontal-stretch: 1; max-width: 420px; value: n; }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            if root.working == "node:" + n : BusyBox { size: 32px; bordered: false; }
+                                            if root.working != "node:" + n : IconBtn { icon: Icons.trash; bordered: false; size: 32px; enabled: root.working == ""; clicked => { root.remove-node(n); } }
+                                        }
+                                        Rectangle { horizontal-stretch: 0.001; }
+                                    }
+                                    if root.dht-addr != "" : HorizontalLayout {
+                                        spacing: 8px;
+                                        Text { text: "Your node, for others to add:"; color: Theme.muted; font-size: 13px; vertical-alignment: center; }
+                                        FitText { value: root.dht-addr; mono: true; font-size: 13px; hug: true; }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                    if root.dht-addr != "" : Text { text: "Others can join through it only while your computer is on and reachable from the Internet (see Overview)."; color: Theme.muted; font-size: 12.5px; wrap: word-wrap; }
+                                }
+                            }
+                            Card {
+                                VerticalLayout {
+                                    padding: 22px;
+                                    spacing: 12px;
+                                    Text { text: "Times"; color: Theme.text; font-size: 16px; font-weight: 650; }
+                                    Text { text: "How times show in this window: how long ago (7m ago, 2h ago, 1y ago), or the exact time."; color: Theme.text-2; font-size: 14px; wrap: word-wrap; }
+                                    Segment {
+                                        width: 3 * 120px + 6px;
+                                        item-width: 120px;
+                                        choices: [{key: "relative", label: "How long ago"}, {key: "12h", label: "5:42 PM"}, {key: "24h", label: "17:42"}];
+                                        value: root.time-format;
+                                        picked(k) => { root.set-time-format(k); }
+                                    }
+                                }
+                            }
+                            Card {
+                                VerticalLayout {
+                                    padding: 22px;
+                                    spacing: 12px;
+                                    Text { text: "Theme"; color: Theme.text; font-size: 16px; font-weight: 650; }
+                                    Segment {
+                                        width: 3 * 90px + 6px;
+                                        item-width: 90px;
+                                        choices: [{key: "system", label: "System"}, {key: "light", label: "Light"}, {key: "dark", label: "Dark"}];
+                                        value: Theme.choice;
+                                        picked(k) => { Theme.choice = k; root.set-theme(k); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !root.loaded : Rectangle { vertical-stretch: 1; }
+            }
+        }
+    }
+
+    // A new identity: its words, once.
+    if root.onboarding == "created" : Dialog {
+        title: "Write down your 24 words";
+        card-width: 680px;
+        outside-closes: false;
+        close => { root.onboarding = "choose"; }
+        Text { text: "These words are your identity. Write them on paper, in order, and keep them safe. Grove cannot show them to anyone else, and nobody can restore them for you."; color: Theme.text-2; wrap: word-wrap; }
+        Words { words: root.words; }
+        Text { text: "If you copy them, paste them only somewhere safe and offline; a clipboard manager may keep what you copy."; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px;
+            CopyWords { words: root.words; }
+            Rectangle { horizontal-stretch: 1; }
+            Btn { text: "I have written them down"; clicked => { root.onboarding = "choose"; } }
+        }
+    }
+
+    if root.dialog == "phrase" : Dialog {
+        title: "Your 24 words";
+        card-width: 680px;
+        close => { root.dialog = ""; root.words = []; }
+        Text { text: "Make sure nobody else can see your screen."; color: Theme.amber; wrap: word-wrap; }
+        Words { words: root.words; }
+        Text { text: "If you copy them, paste them only somewhere safe and offline; a clipboard manager may keep what you copy."; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px;
+            CopyWords { words: root.words; }
+            Rectangle { horizontal-stretch: 1; }
+            Btn { text: "Done"; clicked => { root.dialog = ""; root.words = []; } }
+        }
+    }
+
+    if root.dialog == "site" : Dialog {
+        title: root.site-edit == "" ? "Add a site" : "Edit " + root.site-edit;
+        card-width: 560px;
+        close => { root.dialog = ""; }
+        LabeledField { label: "Name"; hint: root.site-edit == "" ? "For you only; the site's address comes from your words." : "For you only. The site's address stays the same."; Field { text <=> root.site-name; placeholder: "blog"; } }
+        LabeledField {
+            label: "What it serves";
+            Segment {
+                width: 260px;
+                item-width: 128px;
+                choices: [{key: "folder", label: "A folder"}, {key: "backend", label: "A local server"}];
+                value: root.site-kind;
+                picked(k) => { root.site-kind = k; root.site-target = ""; }
+            }
+        }
+        LabeledField {
+            label: root.site-kind == "folder" ? "Folder" : "Server address";
+            hint: root.site-kind == "folder"
+                ? "The folder's full path. Visitors get its files as they are; a folder's address opens its index.html."
+                : "Any server on this computer: nginx, PHP (php -S 127.0.0.1:8000), Node, Python… Every visit goes to it.";
+            Field { text <=> root.site-target; mono: true; placeholder: root.site-kind == "folder" ? "/home/you/my-site" : "http://127.0.0.1:8000"; }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 2px;
+                Text { text: "List in Explore and search"; color: Theme.text-2; font-size: 13px; font-weight: 500; }
+                Text { text: root.site-listed ? "Others can find it." : "Not listed: it opens only for people who have its key or an alias."; color: Theme.muted; font-size: 12.5px; wrap: word-wrap; }
+            }
+            VerticalLayout { alignment: center; Switch { on: root.site-listed; toggled(v) => { root.site-listed = v; } } }
+        }
+        LabeledField {
+            label: "Tags";
+            hint: "Up to 21, shown with the site in Explore and found by search (like a video's tags).";
+            for r in ceil(root.site-tags.length / 4) : HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                for c in min(4, root.site-tags.length - r * 4) : Rectangle {
+                    property <int> i: r * 4 + c;
+                    property <TagRow> t: root.site-tags[self.i];
+                    height: 24px;
+                    width: tl.preferred-width + 34px;
+                    border-radius: 12px;
+                    background: t.color.with-alpha(0.18);
+                    border-width: 1px;
+                    border-color: t.color.with-alpha(0.45);
+                    tl := Text { x: 10px; width: min(self.preferred-width, 150px); overflow: elide; height: parent.height; text: t.name; color: Theme.text; font-size: 12px; font-weight: 550; vertical-alignment: center; }
+                    Rectangle {
+                        x: parent.width - 22px;
+                        y: 4px;
+                        width: 16px;
+                        height: 16px;
+                        border-radius: 8px;
+                        background: xta.has-hover ? Theme.hover : transparent;
+                        Icon { x: 2px; y: 2px; size: 12px; commands: Icons.x; tint: Theme.text-2; }
+                        xta := TouchArea { mouse-cursor: pointer; clicked => { root.remove-tag(r * 4 + c); } }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Field { horizontal-stretch: 1; text <=> root.tag-name; placeholder: "crypto, music, blog…"; accepted => { root.add-tag(); } }
+                Rectangle { width: 38px; height: 38px; border-radius: 9px; background: root.hex-color(root.tag-color); border-width: 1px; border-color: Theme.line-strong; }
+                Field { width: 96px; text <=> root.tag-color; mono: true; placeholder: "#22A06B"; }
+                Btn { text: "Add"; icon: Icons.plus; kind: "ghost"; clicked => { root.add-tag(); } }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                for c in ["#4C57D6", "#2F80ED", "#0EA5A4", "#22A06B", "#84CC16", "#EAB308", "#F59E0B", "#EF6C35", "#E5484D", "#D63384", "#8B5CF6", "#6B7280"] : Rectangle {
+                    width: 22px;
+                    height: 22px;
+                    border-radius: 11px;
+                    background: root.hex-color(c);
+                    border-width: root.tag-color == c ? 2px : 0px;
+                    border-color: Theme.text;
+                    TouchArea { mouse-cursor: pointer; clicked => { root.tag-color = c; } }
+                }
+            }
+        }
+        if root.dialog-error != "" : Text { text: root.dialog-error; color: Theme.red; font-size: 13.5px; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Btn { text: "Cancel"; kind: "ghost"; clicked => { root.dialog = ""; } }
+            Btn {
+                text: root.site-edit == "" ? (root.working == "add-site" ? "Adding" : "Add site") : (root.working == "add-site" ? "Saving" : "Save");
+                busy: root.working == "add-site";
+                clicked => { root.add-site(); }
+            }
+        }
+    }
+
+    if root.dialog == "alias" : Dialog {
+        title: root.alias-edit == "" ? "Add an alias" : "Edit " + root.alias-edit;
+        card-width: 560px;
+        close => { root.dialog = ""; }
+        LabeledField { label: "Alias"; hint: "A name ending in .d or .dec (shop.d and shop.dec are two different names). It works on this computer only."; Field { text <=> root.alias-name; placeholder: "shop.d"; } }
+        LabeledField { label: "Site key"; hint: "The 52 letters and digits of the site's address (with or without .d or .dec)."; Field { text <=> root.alias-key; mono: true; } }
+        if root.dialog-error != "" : Text { text: root.dialog-error; color: Theme.red; font-size: 13.5px; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Btn { text: "Cancel"; kind: "ghost"; clicked => { root.dialog = ""; } }
+            Btn {
+                text: root.alias-edit == "" ? (root.working == "add-alias" ? "Adding" : "Add alias") : (root.working == "add-alias" ? "Saving" : "Save");
+                busy: root.working == "add-alias";
+                clicked => { root.add-alias(); }
+            }
+        }
+    }
+
+    if root.dialog == "setup" : Dialog {
+        title: "Port 80 is used by " + (root.setup-server != "" ? root.setup-server : "another web server");
+        card-width: 580px;
+        close => { root.dialog = ""; }
+        property <bool> known: root.setup-server == "nginx" || root.setup-server == "Apache";
+        if known : Text {
+            text: "A web server, " + root.setup-server + ", already answers on port 80 on this computer, so Grove cannot take it. Grove can add one small rule to " + root.setup-server + ": every .d and .dec address goes to Grove, and " + root.setup-server + " keeps serving everything else exactly as now. Your password is asked once.";
+            color: Theme.text-2; wrap: word-wrap;
+        }
+        if !known : Text {
+            text: "A web server" + (root.setup-server != "" ? " (" + root.setup-server + ")" : "") + " already answers on port 80 on this computer. Grove can add its rule to nginx and Apache by itself; for this one, add a rule in its settings that passes every *.d and *.dec address to http://127.0.0.1:" + root.gateway-port + " and keeps the Host header. Then the names work.";
+            color: Theme.text-2; wrap: word-wrap;
+        }
+        Text { text: "Or stop that web server yourself, if you do not need it, and press Set up names again."; color: Theme.muted; wrap: word-wrap; }
+        if root.dialog-error != "" : Text { text: root.dialog-error; color: Theme.red; font-size: 13.5px; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Btn { text: known ? "Cancel" : "Close"; kind: "ghost"; clicked => { root.dialog = ""; } }
+            if known : Btn {
+                text: "Forward .d and .dec through " + root.setup-server;
+                busy: root.working == "setup-dec";
+                clicked => { root.setup-forward(root.setup-server == "nginx" ? "nginx" : "apache"); }
+            }
+        }
+    }
+
+    if root.dialog == "https" : Dialog {
+        title: "Set up HTTPS for .d and .dec";
+        card-width: 580px;
+        close => { root.dialog = ""; }
+        Text {
+            text: "Grove has its own certificate authority on this computer, made for .d and .dec names only: it cannot vouch for any other site, even if it were stolen. Setting up HTTPS makes this computer and your browsers trust it, and lets Grove answer on port 443. Your password is asked once.";
+            color: Theme.text-2; wrap: word-wrap;
+        }
+        Text {
+            text: "Brave, Chrome and Chromium get it through a small policy file, so their menu may say it is managed by your organization: that is only this setting. Nothing is installed. Restart your browser afterwards.";
+            color: Theme.muted; wrap: word-wrap;
+        }
+        if root.dialog-error != "" : Text { text: root.dialog-error; color: Theme.red; font-size: 13.5px; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Btn { text: "Cancel"; kind: "ghost"; clicked => { root.dialog = ""; } }
+            Btn { text: root.working == "https" ? "Setting up" : "Set up HTTPS"; icon: Icons.lock; busy: root.working == "https"; clicked => { root.setup-https(); } }
+        }
+    }
+
+    if root.dialog == "remove-site" : Dialog {
+        title: "Remove " + root.target-name + "?";
+        card-width: 520px;
+        close => { root.dialog = ""; }
+        Text { text: "The site goes offline for good, its address stops working, and it leaves Explore everywhere. Your files stay where they are. A new site never gets this address again. To pause it instead, turn it off with its switch."; color: Theme.text-2; wrap: word-wrap; }
+        if root.dialog-error != "" : Text { text: root.dialog-error; color: Theme.red; font-size: 13.5px; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Btn { text: "Cancel"; kind: "ghost"; clicked => { root.dialog = ""; } }
+            Btn { text: root.working == "remove-site" ? "Removing" : "Remove site"; kind: "danger"; busy: root.working == "remove-site"; clicked => { root.remove-site(root.target-name); } }
+        }
+    }
+
+    if root.dialog == "cname" : Dialog {
+        title: root.sub-was != "" ? "Edit a CNAME" : "Add a CNAME";
+        card-width: 600px;
+        close => { root.dialog = ""; }
+        Text {
+            text: "A CNAME opens another site under one of yours: blog.<your site>.d. Point it to one of your sites (by its name) or to any site's key. Visitors who saved your site as an alias, like home.d, can open blog.home.d. Other computers see a change within about a minute.";
+            color: Theme.text-2; wrap: word-wrap;
+        }
+        LabeledField {
+            label: "Under which of your sites";
+            ComboBox { model: root.site-names; current-value <=> root.sub-site; }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            LabeledField { horizontal-stretch: 1; label: "Name"; Field { text <=> root.sub-name; placeholder: "blog"; } }
+            LabeledField { horizontal-stretch: 2; label: "Points to"; Field { text <=> root.sub-target; placeholder: "one of your sites, or a site key"; } }
+        }
+        if root.sub-name != "" && root.sub-site != "" : Text { text: "Opens as " + root.sub-name + "." + root.sub-site-id() + ".d"; color: Theme.muted; font-size: 12.5px; overflow: elide; }
+        if root.dialog-error != "" : Text { text: root.dialog-error; color: Theme.red; font-size: 13.5px; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Btn { text: "Cancel"; kind: "ghost"; clicked => { root.dialog = ""; } }
+            Btn { text: root.sub-was != "" ? (root.working == "add-sub" ? "Saving" : "Save") : (root.working == "add-sub" ? "Adding" : "Add CNAME"); icon: root.sub-was != "" ? Icons.check : Icons.plus; busy: root.working == "add-sub"; clicked => { root.add-subname(root.sub-site); } }
+        }
+    }
+
+    // A site's picture (og:image): at its own size when it fits (never blown up, so never blurry), else made to fit the window.
+    if root.dialog == "picture" : Dialog {
+        title: "Picture";
+        card-width: min(root.width - 80px, max(440px, pic.shown-w + 48px));
+        if root.viewer-title != "" : Text { text: root.viewer-title; color: Theme.text-2; font-size: 13.5px; overflow: elide; }
+        close => { root.dialog = ""; }
+        pic := Rectangle {
+            property <length> w: root.viewer.width * 1px;
+            property <length> h: root.viewer.height * 1px;
+            property <float> scale: min(1, min((root.width - 128px) / max(1px, self.w), (root.height - 240px) / max(1px, self.h)));
+            property <length> shown-w: self.w * self.scale;
+            height: self.h * self.scale;
+            Image { x: (parent.width - pic.shown-w) / 2; width: pic.shown-w; height: parent.height; source: root.viewer; image-fit: contain; }
+        }
+        HorizontalLayout {
+            Text { horizontal-stretch: 1; text: root.viewer.width + " × " + root.viewer.height + " px" + (pic.scale < 1 ? " · shown smaller to fit" : ""); color: Theme.muted; font-size: 13px; vertical-alignment: center; }
+            Btn { text: "Close"; kind: "ghost"; clicked => { root.dialog = ""; } }
+        }
+    }
+
+    if root.dialog == "sign-out" : Dialog {
+        title: "Sign out of this identity?";
+        card-width: 560px;
+        close => { root.dialog = ""; }
+        Text {
+            text: "Your sites go offline and this computer forgets your 24 words. Without the words nobody, not even you, can ever bring these addresses back. Save a backup first if you want your sites' names, folders, tags and CNAMEs back later.";
+            color: Theme.text-2; wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Text { horizontal-stretch: 1; text: "I have my 24 words written down"; color: Theme.text; vertical-alignment: center; wrap: word-wrap; }
+            VerticalLayout { alignment: center; Switch { on: root.sign-sure; toggled(v) => { root.sign-sure = v; } } }
+        }
+        if root.dialog-error != "" : Text { text: root.dialog-error; color: Theme.red; font-size: 13.5px; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Btn { text: "Cancel"; kind: "ghost"; clicked => { root.dialog = ""; } }
+            Btn { text: root.working == "sign-out" ? "Signing out" : "Sign out"; kind: "danger"; busy: root.working == "sign-out"; enabled: root.sign-sure; clicked => { root.sign-out(); } }
+        }
+    }
+
+    if root.dialog == "remove-alias" : Dialog {
+        title: "Remove the alias " + root.target-name + "?";
+        card-width: 520px;
+        close => { root.dialog = ""; }
+        Text { text: "Only the nickname goes; the site itself is not affected."; color: Theme.text-2; wrap: word-wrap; }
+        if root.dialog-error != "" : Text { text: root.dialog-error; color: Theme.red; font-size: 13.5px; wrap: word-wrap; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Btn { text: "Cancel"; kind: "ghost"; clicked => { root.dialog = ""; } }
+            Btn { text: root.working == "remove-alias" ? "Removing" : "Remove"; kind: "danger"; busy: root.working == "remove-alias"; clicked => { root.remove-alias(root.target-name); } }
+        }
+    }
+
+    // The ⓘ's full text while the pointer is on it, drawn over everything.
+    if HoverTip.shown : HoverTipView {}
+}
